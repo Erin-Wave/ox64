@@ -111,7 +111,10 @@ export default function PositionsPanel() {
     // ⚠⚠ 비어 있지 않은데 양수가 아니면("0"·"."·"0.") **아무것도 하지 않는다**(2026-10-01) — 예전엔 아래 `closeAll` 로 떨어져
     // 전량 청산됐다("0.05" 를 치다 "0" 에서 F8 을 누르면 포지션 전체가 닫혔다). 전량 청산은 칸을 비웠을 때뿐이다.
     if (raw && !(amt > 0)) return;
-    const px = closePx[id] ? Number(closePx[id]) : NaN;
+    const rawPx = (closePx[id] ?? '').trim();
+    const px = rawPx ? Number(rawPx) : NaN;
+    // ⚠ 청산 지정가 칸도 같은 규칙(2026-12-02) — "0."·"." 처럼 양수가 아닌 값이 들어 있으면 아무것도 안 한다(예전엔 시장가 전량 청산으로 떨어졌다).
+    if (rawPx && !(px > 0)) return;
     if (px > 0) {
       // 지정가 청산도 현재가와 2배 넘게 벗어나면 확인(§ limitGuard) — 롱 청산 = 매도, 숏 청산 = 매수.
       if (pos && !confirmFarLimit([px], pos.side === 'long' ? 'sell' : 'buy', prices[pos.symbol], precisionOf(precisions, pos.symbol), quoteOf(pos.symbol))) return;

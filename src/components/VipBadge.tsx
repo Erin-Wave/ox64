@@ -50,7 +50,7 @@ export default function VipBadge({
   if (feeRate != null) parts.push(`거래 수수료 ${fmtFeeRate(feeRate)}%`);
   if (totalVolume != null) parts.push(`누적 거래대금 ${fmtKor(totalVolume)} USDT`);
   if (nextAt != null && totalVolume != null) parts.push(`다음 등급까지 ${fmtKor(Math.max(0, nextAt - totalVolume))} USDT`);
-  else if (nextAt == null) parts.push('최고 등급');
+  else if (nextAt === null) parts.push('최고 등급'); // 안 넘긴 것(undefined, 랭킹의 남의 뱃지)은 "최고"가 아니다
 
   const cls = `shrink-0 rounded px-1.5 py-0.5 text-[10px] font-extrabold leading-none ring-1 ${style} ${className}`;
   if (onClick) {

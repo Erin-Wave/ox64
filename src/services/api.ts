@@ -167,6 +167,9 @@ async function req<T>(path: string, opts: RequestInit = {}): Promise<T> {
     }
     const data = (await res.json().catch(() => {
       if (ctrl.signal.aborted) throw timedOut();
+      // ⚠ 성공 응답의 본문을 끝까지 못 읽었으면(망 끊김) `{}` 성공으로 삼키지 않는다(2026-12-02) — 예전엔 apply({}) 가
+      //   "Cannot read properties of undefined" 로 터져 "처리됐을 수 있다"는 안내 없이 다시 누르게 만들었다(중복 주문).
+      if (res.ok) throw new ApiError('응답을 끝까지 받지 못했습니다 — 처리됐을 수 있으니 목록을 확인하세요', 0);
       return {};
     })) as T & { error?: string };
     if (!res.ok) throw new ApiError(data.error || `HTTP ${res.status}`, res.status);

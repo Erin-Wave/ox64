@@ -193,6 +193,8 @@ export function fmtNumInput(s: string | number | null | undefined): string {
   if (s == null) return '';
   const cleaned = String(s).replace(/,/g, '');
   if (cleaned === '') return '';
+  if (/[eE]/.test(cleaned)) return cleaned; // 지수 표기(1e250)는 그대로 — 콤마를 넣으면 "1e,250" 이 된다
+
   const neg = cleaned.startsWith('-') ? '-' : '';
   const body = neg ? cleaned.slice(1) : cleaned;
   const dot = body.indexOf('.');
