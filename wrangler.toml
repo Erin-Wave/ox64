@@ -17,3 +17,9 @@ database_id = "f32f600e-49ad-4026-843f-84f34a62df3c"
 # 외부 시세(OKX·Coinbase·빗썸)도 옮겨진 곳에서 받는다(서울이면 빗썸엔 오히려 가깝다 — 홍콩 엣지 무응답 문제, CLAUDE.md §3).
 [placement]
 mode = "smart"
+
+# ox64.app/tf(TradFi 봇 현황, CLAUDE.md §11)의 데이터 통로 — Worker `ox64-tf`(tf/ 폴더, 수동 배포)가 Workers VPC 로 PC 의 화면을 읽는다.
+# ⚠ 그 Worker 가 먼저 배포돼 있어야 한다. 허용 계정은 비밀값 TF_VIEWERS(사용자 id 쉼표 구분, `wrangler pages secret put TF_VIEWERS`).
+[[services]]
+binding = "TF"
+service = "ox64-tf"

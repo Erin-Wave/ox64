@@ -1,0 +1,7 @@
+# ox64.app/tf — TradFi 봇 현황(읽기 전용, CLAUDE.md §11)의 정적 파일. 화면 문서(/tf/)는 함수가 같은 머리글을 붙인다(functions/_tf.ts TF_PAGE_HEADERS 와 맞출 것).
+/tf/*
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: no-referrer
+  X-Frame-Options: DENY
+  X-Robots-Tag: noindex, nofollow
+  Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'

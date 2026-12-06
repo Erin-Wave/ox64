@@ -1,0 +1,141 @@
+<!doctype html>
+<!-- 자동 복사본 — 원본은 PC 의 tweb/static. 여기를 고치지 말고 원본을 고친 뒤 npm run sync:tf -->
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#0B0F14">
+<meta name="robots" content="noindex, nofollow">
+<title>TradFi 봇</title>
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<header class="top">
+  <div class="bar">
+    <div class="brand"><span class="logo" aria-hidden="true"></span>TradFi</div>
+    <div id="chip" class="chip chip-dim" role="status"><span class="dot" aria-hidden="true"></span><span id="chipText">읽는 중…</span></div>
+    <div id="upd" class="upd"></div>
+  </div>
+  <nav class="tabs" role="tablist" aria-label="화면">
+    <a role="tab" href="#overview" data-tab="overview">개요</a>
+    <a role="tab" href="#assets" data-tab="assets">자산</a>
+    <a role="tab" href="#positions" data-tab="positions">포지션<span class="badge" id="posBadge" hidden></span></a>
+    <a role="tab" href="#history" data-tab="history">포지션 이력</a>
+    <a role="tab" href="#records" data-tab="records">기록</a>
+  </nav>
+</header>
+
+<main>
+  <!-- 개요 -->
+  <section class="pane" id="p-overview" role="tabpanel" aria-label="개요">
+    <div class="card hero">
+      <div class="hero-k">실계정 자본</div>
+      <div class="hero-v"><span id="eq">-</span><span class="unit">USDT</span></div>
+      <div class="hero-sub" id="eqSub"></div>
+      <div class="kpis">
+        <div class="kpi"><div class="k">수익률</div><div class="v" id="kRet">-</div></div>
+        <div class="kpi"><div class="k">오늘(UTC)</div><div class="v" id="kDay">-</div></div>
+        <div class="kpi"><div class="k">고점 대비</div><div class="v" id="kDd">-</div></div>
+        <div class="kpi"><div class="k">평가 손익</div><div class="v" id="kUpnl">-</div></div>
+      </div>
+    </div>
+    <div class="card">
+      <div class="grid stats">
+        <div class="stat"><div class="k">거래</div><div class="v" id="sN">-</div><div class="s" id="sNs"></div></div>
+        <div class="stat"><div class="k">승률</div><div class="v" id="sWin">-</div></div>
+        <div class="stat"><div class="k">건당</div><div class="v" id="sBp">-</div></div>
+        <div class="stat"><div class="k">실현 손익</div><div class="v" id="sNet">-</div><div class="s" id="sNets"></div></div>
+        <div class="stat"><div class="k">주문 크기</div><div class="v" id="sSize">-</div><div class="s" id="sSizes"></div></div>
+        <div class="stat"><div class="k">종목</div><div class="v" id="sSym">-</div><div class="s" id="sSyms"></div></div>
+      </div>
+    </div>
+    <div class="card">
+      <div class="card-h"><h2>점검</h2></div>
+      <div class="checks" id="checks"></div>
+    </div>
+    <div class="card">
+      <div class="card-h"><h2>경고</h2><span class="cnt" id="warnCnt"></span></div>
+      <ul class="warns" id="warns"></ul>
+    </div>
+  </section>
+
+  <!-- 자산 -->
+  <section class="pane" id="p-assets" role="tabpanel" aria-label="자산" hidden>
+    <div class="card">
+      <div class="card-h">
+        <h2>실계정 자본</h2>
+        <div class="seg" id="tfSeg" role="group" aria-label="봉 간격">
+          <button data-tf="line" class="on">선</button><button data-tf="300">5분</button><button data-tf="3600">1시간</button><button data-tf="14400">4시간</button><button data-tf="86400">1일</button>
+        </div>
+      </div>
+      <div class="seg seg-sm" id="rgSeg" role="group" aria-label="기간">
+        <button data-rg="86400">1일</button><button data-rg="259200">3일</button><button data-rg="604800">7일</button><button data-rg="0" class="on">전체</button>
+      </div>
+      <div class="chart-wrap"><div id="chart"></div><div id="lg" class="lg"></div><div id="chEmpty" class="empty">자산 기록을 읽는 중…</div></div>
+      <div class="note">1분마다 한 점 · 입출금도 선에 그대로 보임(수익률·낙폭은 입출금을 뺀 값) · 두 번 누르면 전체 보기</div>
+    </div>
+    <div class="card">
+      <div class="grid stats4">
+        <div class="stat"><div class="k">지금 자본</div><div class="v" id="aNow">-</div></div>
+        <div class="stat"><div class="k">고점</div><div class="v" id="aPeak">-</div><div class="s" id="aPeakS"></div></div>
+        <div class="stat"><div class="k">수익률(입출금 뺌)</div><div class="v" id="aRet">-</div></div>
+        <div class="stat"><div class="k">실현 손익 합</div><div class="v" id="aNet">-</div></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 포지션 -->
+  <section class="pane" id="p-positions" role="tabpanel" aria-label="포지션" hidden>
+    <div class="card">
+      <div class="card-h"><h2>열린 포지션</h2><span class="cnt" id="posCnt"></span></div>
+      <div class="tbl-wrap"><table class="tbl" id="posTbl">
+        <thead><tr><th>종목</th><th>방향</th><th class="r">진입</th><th class="r">익절</th><th class="r">손절</th><th class="r">금액</th><th class="r">평가</th><th class="r">보유</th></tr></thead>
+        <tbody></tbody>
+      </table></div>
+      <div class="empty-row" id="posEmpty">열린 포지션 없음</div>
+      <div class="note" id="posNote"></div>
+    </div>
+  </section>
+
+  <!-- 포지션 이력 -->
+  <section class="pane" id="p-history" role="tabpanel" aria-label="포지션 이력" hidden>
+    <div class="card">
+      <div class="card-h"><h2>끝난 거래</h2><span class="cnt" id="trCnt"></span></div>
+      <div class="tbl-wrap"><table class="tbl" id="trTbl">
+        <thead><tr><th>끝난 시각</th><th>종목</th><th>방향</th><th>방법</th><th class="r">진입</th><th class="r">청산</th><th class="r">금액</th><th class="r">손익</th><th class="r">bp</th><th class="r">보유</th></tr></thead>
+        <tbody></tbody>
+      </table></div>
+      <button class="more" id="trMore" hidden>더 보기</button>
+    </div>
+  </section>
+
+  <!-- 기록 -->
+  <section class="pane" id="p-records" role="tabpanel" aria-label="기록" hidden>
+    <div class="card">
+      <div class="card-h">
+        <button class="nav" id="calPrev" aria-label="지난달">‹</button>
+        <h2 id="calTitle">-</h2>
+        <button class="nav" id="calNext" aria-label="다음 달">›</button>
+        <span class="cnt" id="calSum"></span>
+      </div>
+      <div class="cal" id="cal"></div>
+      <div class="note">칸 = 한국 날짜 · 금액 = 그날 끝난 거래의 순익 합(미실현 빠짐) · % = 거래마다 그때 자본 대비 합(입금 날도 맞게)</div>
+    </div>
+    <div class="card">
+      <div class="card-h"><h2>날짜별</h2></div>
+      <div class="tbl-wrap"><table class="tbl" id="dayTbl">
+        <thead><tr><th>날짜</th><th class="r">거래</th><th class="r">승률</th><th class="r">손절·시간</th><th class="r">건당 bp</th><th class="r">손익</th><th class="r">%</th></tr></thead>
+        <tbody></tbody>
+      </table></div>
+    </div>
+  </section>
+
+  <footer class="foot">읽기 전용 화면 · 봇 조작은 PC 의 TradFiBot 에서만 · 차트: TradingView Lightweight Charts™</footer>
+</main>
+
+<script src="lwc.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

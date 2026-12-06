@@ -7,9 +7,9 @@
 > 프론트(정적 SPA) + 백엔드(Cloudflare Pages Functions) 를 **한 레포·한 배포**로 운영.
 
 > **이 문서 읽는 법** — §1~§3 = 구조 · §4 = 체결·정산 규칙(돈이 걸린 부분) · §5 = 배포·마이그레이션 ·
-> **§6 = D1 예산과 함정(새 기능을 얹기 전에 반드시 볼 것)** · §7~§10 = 트레이딩과 분리된 독립 게임 셋 · §11 = 백로그.
+> **§6 = D1 예산과 함정(새 기능을 얹기 전에 반드시 볼 것)** · §7~§10 = 트레이딩과 분리된 독립 게임 셋 · §11 = TradFi 봇 현황(/tf, 운영자 전용) · §12 = 백로그.
 > **⚠ 표시는 "여기서 실제로 사고가 났다"는 뜻**이다 — 그 규칙을 되돌리기 전에 문단을 끝까지 읽을 것.
-> 완료된 작업의 이력·실측치는 [docs/HISTORY.md](docs/HISTORY.md) 에 있다(§11). `AGENTS.md` 는 이 파일을 가리키는
+> 완료된 작업의 이력·실측치는 [docs/HISTORY.md](docs/HISTORY.md) 에 있다(§12). `AGENTS.md` 는 이 파일을 가리키는
 > 포인터이므로 내용은 **여기에만** 쓴다.
 
 ## 1. 기술 스택 (선정 이유 = 성능 + 무결성)
@@ -34,12 +34,16 @@ ox64/
 ├── wrangler.toml           Pages+Functions 설정. D1 바인딩(DB) 코드 관리 → Git 배포가 읽음 · **Smart Placement**(`[placement] mode="smart"`, 2026-11-20 — 함수를 D1 primary(서울 ICN) 가까이에서 돌려 DB 왕복을 줄인다. 확인 = 함수 응답 `cf-placement` 헤더)
 ├── schema.sql              D1 스키마(users/positions/orders/pending_orders/conditional_orders/spot_orders(폐기)/spot_trades/spot_candles/spot_candle_packs/spot_bot_state/usage_meter/puzzle_*/dungeon_*/crate_stats). wrangler d1 execute 로 적용
 ├── docs/HISTORY.md         완료된 작업의 배경·수정·검증 기록(규칙의 진실원본은 이 문서 본문)
-├── scripts/                d1-budget.mjs(D1 예산 점검, §6) · sim-crate.ts(`npm run sim:crate` — 드롭 확률·가격·가치를 바꿨으면 반드시, §10) · sim-bot.ts(`npm run sim:bot` — 봇 심리·관심도 파라미터를 바꿨으면 반드시. 기본 1초 틱 7일=한 주. "시장처럼 보이는가"(봉 폭·관심도·테이프)를 1초·5초 틱 **둘 다**) · **sim-edge.ts(`npm run sim:edge` — 가격 모델을 바꿨으면 반드시. 차트 신호(모멘텀·이평 괴리·돌파·낙폭)와 봇 내부 상태로 미래 수익률을 맞혀 보는 엣지 점검. 합격 = 전부 0 과 구별 안 됨, §4 가상 코인)** · check-walls.ts(`npm run check:walls` — 봇 체결·기준가·호가가 유저 지정가를 관통하는지 7개 상황 × 2만 틱, 벽·체결 미세구조를 바꿨으면 반드시. 위반 0 이 합격) · check-candles.ts(`npm run check:candles` — 가상 코인 1분봉 묶음의 부호화 왕복·넘기기·네 출처 합치기를 느린 교과서 식과 대조, 캔들 저장 형식·넘기는 시점·합치는 규칙을 바꿨으면 반드시. 불일치 0 이 합격)
+├── scripts/                d1-budget.mjs(D1 예산 점검, §6) · sim-crate.ts(`npm run sim:crate` — 드롭 확률·가격·가치를 바꿨으면 반드시, §10) · sim-bot.ts(`npm run sim:bot` — 봇 심리·관심도 파라미터를 바꿨으면 반드시. 기본 1초 틱 7일=한 주. "시장처럼 보이는가"(봉 폭·관심도·테이프)를 1초·5초 틱 **둘 다**) · **sim-edge.ts(`npm run sim:edge` — 가격 모델을 바꿨으면 반드시. 차트 신호(모멘텀·이평 괴리·돌파·낙폭)와 봇 내부 상태로 미래 수익률을 맞혀 보는 엣지 점검. 합격 = 전부 0 과 구별 안 됨, §4 가상 코인)** · check-walls.ts(`npm run check:walls` — 봇 체결·기준가·호가가 유저 지정가를 관통하는지 7개 상황 × 2만 틱, 벽·체결 미세구조를 바꿨으면 반드시. 위반 0 이 합격) · check-candles.ts(`npm run check:candles` — 가상 코인 1분봉 묶음의 부호화 왕복·넘기기·네 출처 합치기를 느린 교과서 식과 대조, 캔들 저장 형식·넘기는 시점·합치는 규칙을 바꿨으면 반드시. 불일치 0 이 합격) · sync-tf.mjs(`npm run sync:tf` — PC 의 TradFi 화면(tweb/static)을 public/tf 로 복사하며 절대 경로를 상대 경로로, §11)
 ├── vite.config.ts          @ alias(src), charts/rx 청크 분리
 ├── tailwind.config.js       색상 토큰이 CSS 변수 참조 — 실제 값은 src/index.css 테마 블록
 ├── cron/                   ── 접속자 없이도 돌아야 하는 백그라운드 전용 Cron Worker(메인 Pages 와 별도 배포) ──
 │   ├── wrangler.toml       name="ox64-liquidation-cron", 같은 D1 바인딩, crons=["* * * * *"]
 │   └── index.ts            매 1분 "전 페어 봇 버스트(runMarketMakerBursts) → sweepTriggers **1회**" — ⚠⚠ **이 일은 cron 이 아니라 Durable Object `MarketClock` 안에서 돈다**(cron 은 깨우기만, CPU ~1ms). ⚠ **DO 요청이 둘**이다(2026-11-20): `/burst`(봇) → `/sweep`(트리거 평가, 버스트가 넘긴 가격 범위·기준가를 본문으로) — 요청마다 CPU·D1 호출 한도를 따로 받고(실측) 봇이 죽어도 sweep 은 돈다. 잠금(409)도 종류별. scheduled invocation 은 무료 CPU 10ms 가 **엄격**해서(2026-10-01 연속 exceededCpu → EW 1분봉 10~30분 공백 + sweep 증발) 최적화 후에도 10~14ms 로 넘쳤고, DO 요청은 CPU 를 따로·요청당 30초 받는다(§6). DO 저장소는 안 쓴다(D1 만). 읽기는 batch 로 묶고(D1 호출 1회 ≈ CPU 0.45ms), 버스트 중간 틱은 사다리를 안 만든다. 손댔으면 `npx wrangler tail ox64-liquidation-cron --format json` 의 scheduled·durableObject 이벤트 `cpuTime` 을 볼 것. ⚠ 4라운드 반복은 invocation당 쿼리 한도(50)를 넘겼다 → 버스트의 **기준가 경로**(rangeOfPath) 최저/최고로 한 번에 판정. fetch() 는 CRON_SECRET 수동 트리거
+├── tf/                     ── ox64.app/tf(TradFi 봇 현황, §11)의 데이터 통로 — 별도 Worker(수동 배포) + PC 쪽 터널 ──
+│   ├── wrangler.toml       name="ox64-tf", 공개 주소 없음(workers_dev·preview 꺼짐), VPC 바인딩 TWEB → 서비스 `ox64-tweb`(터널 `ox64-tf` 너머 127.0.0.1:8734)
+│   ├── index.ts            GET 보기 주소 넷만 VPC 로 전달(502 = PC·터널 끊김, tweb 의 503 = 엔진 꺼짐은 그대로). Pages 함수의 서비스 바인딩으로만 불린다
+│   └── tunnel.py           PC 에서 cloudflared 를 창 없이 띄우고 죽으면 다시 띄움(HKCU Run `ox64TfTunnel`, 뮤텍스로 1개만)
 ├── functions/              ── 백엔드 (Cloudflare Pages Functions, /api/*) ──
 │   ├── _middleware.ts      Host 가 ox64.app/localhost 가 아니면(*.pages.dev 포함) ox64.app 으로 301
 │   ├── _shared.ts          인증(HMAC/PBKDF2)·서버측 시세·D1 타입·loadState + **돈 쓰기 헬퍼**(`guardStmt`/`guardedBatch`/`claimThenSettle`·`positionAddStmts`·`positionClaimStmt`·`pendingClaimStmt`, §4 돈 쓰기 규칙) + **실제 코인 호가창**(`fetchBook`/`walkBook` — 시장가 물량 한도, §4) + 거래 심볼 화이트리스트(`USDT_SYMBOLS` = src/symbols.ts SYMBOLS)
@@ -48,6 +52,8 @@ ox64/
 │   ├── _crateData.ts       상자깡(§10) 콘텐츠 + 순수 로직(D1 없음). **밸런스 진실원본, 고쳤으면 `npm run sim:crate`**
 │   ├── _dungeonData.ts     5분 던전(§8) 콘텐츠 — 아이콘 5/영웅 6/몬스터 24/함정 6/포션 4/보스 4/던전 4, partyScale
 │   ├── _dungeonEngine.ts   5분 던전 순수 게임 로직(D1 없음) — 셔플/덱빌드/드로우/요구치/함정/adaptReq
+│   ├── _tf.ts              TradFi 봇 현황(§11) — 허용 계정 판정(`tfViewer`: 세션 uid ∈ 비밀값 `TF_VIEWERS`, D1 없음)·거절 화면·보안 머리글
+│   ├── tf/                 index.ts = GET /tf/(허용 계정만 public/tf/index.html, /tf → /tf/ 308) · api/[[path]].ts = GET /tf/api/* → 서비스 바인딩 TF
 │   └── api/
 │       ├── login.ts        POST (없는 이름=가입, 있으면 패스코드 검증 → 쿠키 30일) · logout.ts POST
 │       ├── state.ts        GET (checkTriggers 후 계정 상태). **`?tick=<pair>` 통합 폴링** — 호가·체결·캔들(+`&state=1` 계정)을 한 요청으로(§6). ⚠ 이 파일이 `api/spot.ts` 를 import 하는 방향이어야 한다(반대면 순환)
@@ -62,7 +68,9 @@ ox64/
 ├── public/
 │   ├── favicon.png · fonts/  아이콘(원본 src/resources/images/icon2_256.png) · ProximaNova ttf 4종
 │   ├── _redirects          `/* /index.html 200` — SPA 폴백(/api/* 는 Functions 가 먼저). /b,/5m,/s1,/c 직접 진입용
-│   ├── _routes.json        ⚠ Functions 를 타는 경로 = `/api/*` + 문서 경로(/, /b, /5m, /s1, /c — *.pages.dev 리다이렉트용)뿐. 없으면 루트 `_middleware` 때문에 JS·폰트·이미지까지 전부 함수 요청으로 집계됐다(페이지 한 번에 ~15~20건, 무료 10만/일). **새 SPA 경로를 만들면 여기에도**
+│   ├── _routes.json        ⚠ Functions 를 타는 경로 = `/api/*` + 문서 경로(/, /b, /5m, /s1, /c — *.pages.dev 리다이렉트용) + `/tf`·`/tf/`·`/tf/api/*`(§11 — `/tf/*` 로 넓히면 JS·CSS 까지 함수를 탄다)뿐. 없으면 루트 `_middleware` 때문에 JS·폰트·이미지까지 전부 함수 요청으로 집계됐다(페이지 한 번에 ~15~20건, 무료 10만/일). **새 SPA 경로를 만들면 여기에도**
+│   ├── _headers            `/tf/*` 보안 머리글(CSP 자기 파일만·프레임 금지·noindex) — 화면 문서는 함수가 같은 값을 붙인다(`_tf.ts TF_PAGE_HEADERS`)
+│   ├── tf/                 TradFi 화면 **자동 복사본**(`npm run sync:tf`, 직접 고치지 말 것) — index.html·app.js·app.css·lwc.js(LWC v5 단독 번들)·favicon.svg
 │   └── ads.txt             애드센스 판매자 선언(없으면 경고). 정적 파일이 `_redirects` 보다 먼저 매칭
 └── src/                    ── 프론트 ──
     ├── App.tsx             세션확인 → Login 또는 트레이딩 UI(반응형) + 랭킹/설정 모달. PC 2열 그리드의 차트↔포지션 행 높이는 분할선(`hooks/usePanelSplit.ts` — 드래그·더블클릭 원복·↑/↓, localStorage). ⚠ 드래그 중엔 리렌더 없이 그리드 style 만 직접 바꾼다(App 이 다시 그려지면 전 패널이 렌더된다). 분할선은 포지션 패널 **밖**의 별도 그리드 칸(안에 두면 패널 스크롤에 같이 밀린다). **모바일 차트 높이 = 45vh + 아래 패널 지표 1개당 8vh(최대 3개분)** — CSS 변수 `--chart-vh`, PC 는 `md:h-auto`(고정 45vh 면 오실레이터 두세 개에 캔들이 한 줄로 눌렸다). `PriceAlerts` 를 한 번 마운트
@@ -602,6 +610,7 @@ npx wrangler pages dev dist        # wrangler.toml 의 D1 바인딩·.dev.vars �
     | `SymbolSelect` → `/api/spot?stats=1` ×1(가상 코인 전부) | 5s (드롭다운 열었을 때만) | **0** | 720/시(코인 수와 무관) |
     | `Leaderboard` → `/api/leaderboard` | 5s (모달 열렸을 때만, 탭 숨기면 정지) | **0** (읽기 전용) |
     | `useDungeonStore` → `/api/dungeon` GET | 0.5~4s (탭 숨기면 정지) | **0** (§8 — 계정당 평생 1회 stats INSERT 제외) |
+    | `/tf/` 화면 → `/tf/api/*` (§11, 허용 계정만) | 상태 5s · 거래 30s · 자산 60s×2 (탭 숨기면 정지) | **0** (D1 미접촉 — PC 로 프록시) | ~960/시 |
     | `useMarkPrices` → OKX | 1.2s | **0** (외부 API, D1 미접촉) |
     | 퍼즐 | 폴링 없음 | 클릭당 2~3행 |
     | 상자깡(§10) | 랭킹 모달을 **열었을 때만** 5s (탭 숨기면 정지) | 액션당 **1행**(유저의 모든 상태가 crate_stats 한 행이라 개봉 10연도 1행), 랭킹 폴링은 **쓰기 0** |
@@ -828,7 +837,38 @@ npx wrangler pages dev dist        # wrangler.toml 의 D1 바인딩·.dev.vars �
   - **⚠ 파산선은 "상자 3개" 값**(`BROKE_CRATES`) — 1개론 머지가 안 성립해 "구제받았는데 회생 불가".
   - **⚠ 회생 검증은 `sim:crate`**(골드 0·재료 0 에서 14일): 합격선 **파산 탈출 60/60**(지원을 끄면 0/60). KST 날짜 바뀌면 자동 초기화.
 
-## 11. 백로그 (열린 항목)
+## 11. TradFi 봇 현황 (ox64.app/tf, `tf/` + `functions/tf/` + `functions/_tf.ts` + `public/tf/`, 2026-12-06)
+
+> 운영자 PC 에서 도는 **바이낸스 TradFi 실거래 봇**의 읽기 전용 화면을 ox64 주소로 보는 것. 트레이딩·게임과 무관하고 ox64 는 **통로**일 뿐 —
+> 화면도 데이터도 원본은 PC 에 있다(봇 프로젝트 `D:/Project/harness/invest/1201`, 화면 서버 `tweb/server.py` = 127.0.0.1:8734, 그 문서 `docs/TWEB.md`).
+
+```
+브라우저 → /tf/ (Pages 함수: ox64 세션 + 허용 계정 → 정적 public/tf/index.html)
+        → /tf/api/{state,trades,equity,events} (함수: 같은 확인) → 서비스 바인딩 TF → Worker ox64-tf
+        → Workers VPC 서비스 ox64-tweb → 터널 ox64-tf(PC 의 cloudflared, QUIC) → 127.0.0.1:8734 tweb(GET 넷만 엔진 8732 로)
+```
+
+- **⚠ 허용한 ox64 계정만** — 실계정 자본·포지션이 보인다. Pages 비밀값 `TF_VIEWERS` = 사용자 **id** 쉼표 구분(지금 q·q1, 사용자 지정). 비면 아무도
+  못 본다. 바꾸기: `npx wrangler pages secret put TF_VIEWERS --project-name ox64`(새 배포부터 적용 — 빈 커밋이라도 푸시). 판정은 HMAC 세션뿐(D1 0).
+  거절이면 화면 껍데기도 안 준다(`tfDeniedPage` — 401 로그인 안내 / 403 이 계정은 안 됨). 정적 JS·CSS 는 누구나 받을 수 있다(데이터 없음).
+- **⚠ 공개 주소가 하나도 없다** — 터널에 public hostname·ingress 없음, Worker 는 workers.dev·프리뷰 꺼짐. PC 로 들어오는 길은 VPC 서비스(127.0.0.1:**8734**
+  만 — 엔진 8732 는 못 간다) 하나이고 그 바인딩은 `ox64-tf` 만 가진다. tweb 도 GET 넷만 넘기고 Host 허용 목록(127.0.0.1)으로 걸러 이중이다.
+- **화면 = 자동 복사본**: `npm run sync:tf` 가 tweb/static 을 public/tf 로 복사하며 절대 경로(`/app.js`, `/api/state`)를 상대 경로로 바꾸고(ox64 의 `/api/*` 는
+  트레이딩 API 다), 401·403 을 "로그인 필요"로 읽게 한다. 바꿀 자리를 못 찾으면 멈춘다(원본 모양이 바뀐 것 — 규칙을 같이 고칠 것). 상대 경로라
+  **`/tf/` 끝의 / 가 필수**(`/tf` 는 함수가 308).
+- **응답 코드**(화면 칩 문구가 갈린다): 401·403 로그인 · **502 = PC·터널 끊김**(VPC fetch 예외, 8초 타임아웃) · **503 = 엔진 꺼짐**(tweb 이 준 것 그대로).
+- **PC 쪽**: cloudflared = `%LOCALAPPDATA%/cloudflared/cloudflared.exe`(2026.12.0, VPC 는 2025.7.0 이상·QUIC 필수 — UDP 7844 가 막히면 /tf 만 502),
+  토큰 = `%USERPROFILE%/.cloudflared/ox64-tf.token`(⚠ 비밀, 레포 밖), 로그 = `%LOCALAPPDATA%/cloudflared/ox64-tf.log`. 로그인 시 HKCU Run `ox64TfTunnel` →
+  `pythonw tf/tunnel.py`(창 없이 띄우고 죽으면 다시). tweb 자체는 그쪽 프로젝트의 HKCU Run `TradFiWeb1201`. **PC 가 꺼지면 /tf 는 "PC 연결 안 됨"**.
+- **Cloudflare 쪽 자원**: 터널 `ox64-tf`(471a9d44-8173-49ae-8c05-80e24d53fe7d, `wrangler tunnel create`) · VPC 서비스 `ox64-tweb`(01a248c3-…, `tf/wrangler.toml`
+  주석에 다시 만드는 명령) · Worker `ox64-tf`(**수동 배포** `cd tf && npx wrangler deploy` — Pages 의 `[[services]]` 가 이걸 가리키므로 먼저 있어야 한다).
+  토큰을 다시 받으려면 API `GET /accounts/<id>/cfd_tunnel/<터널 id>/token`(wrangler 로그인 토큰으로 된다).
+- **비용**: D1 0. 요청 수만 — 보는 동안 시간당 ~960건(상태 5초 = 720 + 거래·자산), 탭 숨기면 0(§6 표). 10시간 보면 하루 요청 예산(9.5만)의 ~10%.
+  자산 `since_ms=0` 이 한 번에 ~200KB(1분 점 전체, 엔진이 3000점 넘으면 솎는다)라 1분마다 그만큼 PC 에서 올라간다.
+- 로컬 검증: `cd tf && npx wrangler dev --port 8790`(VPC 는 remote 라 로컬에서도 실제 터널을 탄다) + `npx wrangler pages dev dist --binding TF_VIEWERS=<로컬 uid>`
+  (서비스 바인딩이 위 dev 에 붙는다, `[connected]`). 로컬 D1 에 아무 이름으로 로그인한 uid 를 넣으면 된다.
+
+## 12. 백로그 (열린 항목)
 
 > 완료된 작업 90건의 배경·수정 내용·검증 기록은 **[docs/HISTORY.md](docs/HISTORY.md)** 로 옮겼다.
 > 규칙·불변식의 진실원본은 언제나 이 문서 본문(§2·§4·§6)이고, 이력은 "왜 그렇게 됐는지"를 되짚을 때만 연다.
