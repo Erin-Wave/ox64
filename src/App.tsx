@@ -35,6 +35,9 @@ export default function App() {
   const [showRank, setShowRank] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
   const [showVip, setShowVip] = useState(false);
+  // 모바일 아래 거래 바(롱/숏)가 들어갈 자리 — 스크롤 영역 **밖**(맨 아래)이라 차트를 보면서도 늘 손이 닿는다. 내용은 OrderPanel 이
+  // 포털로 그린다(주문 상태·submit 이 거기 있다). 콜백 ref 라 자리가 생기면 다시 그려져 OrderPanel 이 받는다. PC 는 md:hidden.
+  const [tradeBarSlot, setTradeBarSlot] = useState<HTMLDivElement | null>(null);
   // 파산(평가자산 0 이하) 안내 팝업 — 강제청산으로 자산이 0 이 된 사람에게 "하루 3회 무료 리필"을 알린다.
   // ⚠ 한 번 닫으면 **자산이 0 을 벗어날 때까지** 다시 뜨지 않는다(2.5초 폴링마다 다시 뜨면 아무것도 못 한다).
   // 리필을 받으면 평가자산이 0 을 넘으므로 자동으로 초기화되고, 다음에 또 파산하면 다시 뜬다.
@@ -72,12 +75,14 @@ export default function App() {
 
   if (!authed) return <Login />;
 
+  // ⚠ 높이 100dvh(지원 안 하면 h-screen = 100vh) — 폰의 100vh 는 주소창·툴바를 **숨긴** 높이라 툴바가 떠 있는 동안 화면 맨 아래
+  // ~50px(= 아래 거래 바)가 툴바 뒤로 잘렸다. dvh 는 지금 실제로 보이는 높이다. PC 는 둘이 같다.
   return (
-    <div className="flex h-screen flex-col bg-bg text-text">
+    <div className="flex h-screen flex-col bg-bg text-text" style={{ height: '100dvh' }}>
       <Header onOpenRank={() => setShowRank(true)} onOpenSettings={() => setShowSettings(true)} onOpenVip={() => setShowVip(true)} />
 
       {/*
-        모바일(기본): 세로 스크롤 스택 — 차트(45vh) → 주문 → 포지션.
+        모바일(기본): 세로 스크롤 스택 — 차트(45vh) → 주문 → 포지션. 롱/숏은 스택 밖 맨 아래 바(tradeBarSlot)에 고정.
         데스크톱(md+): 2열 그리드 — 좌(차트 위 / 포지션 아래) · 우(주문, 세로 전체).
         행 높이는 분할선이 정한다(style 의 gridTemplateRows — 모바일은 flex 라 무시된다).
       */}
@@ -95,7 +100,7 @@ export default function App() {
 
         <aside className="flex shrink-0 flex-col border-b border-border bg-panel md:col-start-2 md:row-span-2 md:row-start-1 md:min-h-0 md:overflow-y-auto md:border-b-0 md:border-l">
           {standard && orderBookOn && <OrderBook />}
-          <OrderPanel />
+          <OrderPanel mobileBarSlot={tradeBarSlot} />
         </aside>
 
         <div className="min-h-0 shrink-0 border-t border-border bg-panel md:col-start-1 md:row-start-2 md:overflow-auto">
@@ -115,6 +120,9 @@ export default function App() {
           />
         </div>
       </div>
+
+      {/* 모바일 아래 거래 바 자리(§ tradeBarSlot) — 스크롤 영역 밖이라 화면을 가리지도, 스크롤에 밀리지도 않는다. */}
+      <div ref={setTradeBarSlot} className="shrink-0 md:hidden" />
 
       {showRank && <Leaderboard onClose={() => setShowRank(false)} />}
       {showSettings && <Settings onClose={() => setShowSettings(false)} />}

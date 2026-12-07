@@ -7,7 +7,7 @@ import { baseOf, pairLabel, quoteOf } from '@/symbols';
 import type { ApiOrder } from '@/services/api';
 import { lockedMargin, positionMargin } from '@/hooks/useEquity';
 import { useIsDesktop } from '@/hooks/useIsDesktop';
-import { tradeHotkeyAllowed } from '@/hotkeys';
+import { tradeHotkeyAllowed, CLOSE_ON_SCREEN_EVENT } from '@/hotkeys';
 import { confirmFarLimit } from '@/limitGuard';
 
 type Tab = 'positions' | 'pending' | 'conditional' | 'history';
@@ -152,8 +152,14 @@ export default function PositionsPanel() {
       if (e.repeat) return;
       f8Ref.current();
     };
+    // 모바일 아래 거래 바의 "청산" 버튼도 F8 과 똑같이(§ hotkeys.ts CLOSE_ON_SCREEN_EVENT).
+    const onBarClose = () => f8Ref.current();
     window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    window.addEventListener(CLOSE_ON_SCREEN_EVENT, onBarClose);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      window.removeEventListener(CLOSE_ON_SCREEN_EVENT, onBarClose);
+    };
   }, []);
 
   // 차트/호가창 클릭 → 포커스해뒀던 "청산 지정가" 칸에 그 가격을 채운다(OrderPanel 지정가와 동일한 흐름).

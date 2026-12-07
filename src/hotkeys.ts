@@ -6,3 +6,7 @@ export function tradeHotkeyAllowed(e: KeyboardEvent): boolean {
   if (e.ctrlKey || e.altKey || e.metaKey) return false;
   return document.querySelector('[role="dialog"]') == null;
 }
+
+/** 모바일 아래 거래 바(§ OrderPanel `MobileTradeBar`)의 "청산" 버튼 → PositionsPanel 의 F8 과 같은 동작(보고 있는 심볼의 포지션 청산).
+ * 청산 로직(입력해 둔 수량·지정가, 연타 거르기)은 PositionsPanel 한 곳에만 두고 바는 이 이벤트로 부르기만 한다. */
+export const CLOSE_ON_SCREEN_EVENT = 'ox64:close-on-screen';

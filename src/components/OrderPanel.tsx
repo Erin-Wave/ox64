@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
-import { tradeHotkeyAllowed } from '@/hotkeys';
+import { createPortal } from 'react-dom';
+import { tradeHotkeyAllowed, CLOSE_ON_SCREEN_EVENT } from '@/hotkeys';
 import { useIsDesktop } from '@/hooks/useIsDesktop';
 import TradeToasts from '@/components/TradeToasts';
 import { useMarketStore, selectLastPrice, precisionOf } from '@/store/useMarketStore';
 import { useSettingsStore } from '@/store/useSettingsStore';
 import { useTradingStore } from '@/store/useTradingStore';
-import { fmtMoney, fmtMoneyShort, fmtNumInput, unfmtNum, fmtFeeRate, fmtQtyShort, fmtQty } from '@/format';
+import { fmtMoney, fmtMoneyShort, fmtNumInput, unfmtNum, fmtFeeRate, fmtQtyShort, fmtQty, fmtPct } from '@/format';
 import { baseOf, isVirtualSymbol, quoteOf, USDT_KRW } from '@/symbols';
 import { ListingCountdownText, useListing } from '@/components/Listing';
 import { confirmFarLimit } from '@/limitGuard';
@@ -45,8 +46,12 @@ function autoSplitCount(start: number, end: number, tick: number, slots: number)
 const trimStep = (n: number) => String(Number(n.toPrecision(6)));
 
 /** 주문 패널 (OKX 스타일). 체결가는 서버가 결정.
- * Easy 모드: 시장가만. Standard 모드: 시장가 + 지정가 + SL/TP. */
-export default function OrderPanel() {
+ * Easy 모드: 시장가만. Standard 모드: 시장가 + 지정가 + SL/TP.
+ *
+ * `mobileBarSlot` — 모바일에서 롱/숏 버튼을 그릴 자리(App 이 화면 맨 아래, 스크롤 영역 **밖**에 둔다). 주면 패널 안의 롱/숏은
+ * 모바일에서 숨고 그 자리에 바가 그려진다(§ 아래 mobileBar). 예전엔 버튼이 세로 스택(차트 → 호가 → 주문 폼 → 포지션)의 주문 폼
+ * 끝에 있어서, 차트를 보다 주문하려면 매번 아래로 내렸다 다시 올려야 했다(제보, 2026-12-07). */
+export default function OrderPanel({ mobileBarSlot = null }: { mobileBarSlot?: HTMLElement | null }) {
   const symbol = useMarketStore((s) => s.symbol);
   const lastPrice = useMarketStore(selectLastPrice);
   const chartClickPrice = useMarketStore((s) => s.chartClickPrice);
@@ -352,8 +357,109 @@ export default function OrderPanel() {
     setUnit(next);
   };
 
+  // ── 모바일 아래 거래 바(§ mobileBarSlot) ──────────────────────────────────────────────────────────────
+  // 바만 보고도 **무엇이 나갈지** 알 수 있어야 한다(수량을 위에서 크게 쳐 둔 걸 잊고 누르면 사고) — 주문 유형·수량·레버리지를 한 줄로.
+  // 그 줄을 누르면 주문 폼으로 스크롤한다(수량·레버리지를 바꾸러 가는 길). 이 심볼에 포지션이 있으면 손익과 "청산"(= F8, 포지션 패널의
+  // 그 행 청산 버튼과 같은 동작 — 입력해 둔 청산 수량·지정가 그대로)도 같은 줄에 둔다(포지션 패널은 스택 맨 아래라 더 멀다).
+  const panelRef = useRef<HTMLDivElement>(null);
+  const useBar = !desktop && mobileBarSlot != null;
+  const typeLabel =
+    effectiveTab === 'market'
+      ? '시장가'
+      : effectiveTab === 'limit'
+        ? splitOn
+          ? `분할 ${countNum > 0 ? `${countNum}건` : '—'}`
+          : `지정가 ${limitPrice ? fmtNumInput(limitPrice) : '—'}`
+        : `조건부 ${triggerDir === 'above' ? '≥' : '≤'} ${triggerPrice ? fmtNumInput(triggerPrice) : '—'}${repeating ? ' ∞' : ''}`;
+  const sizeLabel = standard ? `${amtInput ? displaySize : '0'} ${unit === 'coin' ? coin : quote}` : `가용 ${pct}%`;
+  const slTpOn = standard && useSlTp && (stopLoss !== '' || takeProfit !== '');
+  const heldHere = positions.filter((p) => p.symbol === symbol);
+  const heldPnl =
+    heldHere.length > 0 && lastPrice != null
+      ? heldHere.reduce((a, p) => a + (lastPrice - p.entryPrice) * p.size * (p.side === 'long' ? 1 : -1), 0)
+      : null;
+  const heldMargin = heldHere.reduce((a, p) => a + (p.entryPrice * p.size) / p.leverage, 0);
+  const heldRoe = heldPnl != null && heldMargin > 0 ? (heldPnl / heldMargin) * 100 : null;
+  const longBtn = (cls: string) => (
+    <button
+      onClick={() => submit('long')}
+      title="단축키 F9 (연타하면 누른 횟수만큼 주문)"
+      className={`rounded-md bg-up text-sm font-bold text-white transition hover:brightness-110 active:brightness-95 ${cls}`}
+    >
+      롱 · Buy <span className="ml-1 hidden text-[10px] font-semibold opacity-70 md:inline">F9</span>
+    </button>
+  );
+  const shortBtn = (cls: string) => (
+    <button
+      onClick={() => submit('short')}
+      title="단축키 F10 (연타하면 누른 횟수만큼 주문)"
+      className={`rounded-md bg-down text-sm font-bold text-white transition hover:brightness-110 active:brightness-95 ${cls}`}
+    >
+      숏 · Sell <span className="ml-1 hidden text-[10px] font-semibold opacity-70 md:inline">F10</span>
+    </button>
+  );
+  const listingBox = (cls: string) => (
+    <div className={`rounded-md border border-border bg-panel2 text-center text-sm font-bold text-muted ${cls}`}>
+      상장까지 <ListingCountdownText symbol={symbol} className="text-text" />
+      <div className="mt-0.5 text-[10px] font-normal">상장 후 주문할 수 있습니다</div>
+    </div>
+  );
+  const mobileBar = useBar
+    ? createPortal(
+        <div className="border-t border-border bg-panel px-2.5 pb-2 pt-1.5">
+          <div className="mb-1.5 flex items-center gap-2 text-[11px] leading-none">
+            <button
+              type="button"
+              onClick={() => panelRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })}
+              className="flex min-w-0 flex-1 items-center gap-1 py-1 text-left text-muted"
+              title="눌러서 주문 설정(수량·레버리지)으로 이동"
+            >
+              <span className="truncate">
+                <span className="font-semibold text-text">{typeLabel}</span>
+                {' · '}
+                <span className={orderSize > 0 ? 'text-text' : 'text-down'}>{sizeLabel}</span>
+                {' · '}
+                {leverage}x{slTpOn ? ' · SL/TP' : ''}
+              </span>
+              <span className="shrink-0 text-[10px]">설정 ▴</span>
+            </button>
+            {heldHere.length > 0 && (
+              <>
+                <span
+                  className={`shrink-0 font-semibold ${heldPnl == null ? 'text-muted' : heldPnl >= 0 ? 'text-up' : 'text-down'}`}
+                  title={heldPnl != null ? `미실현 ${fmtMoney(heldPnl, quote)} ${quote}` : undefined}
+                >
+                  {heldHere[0].side === 'long' ? '롱' : '숏'}{' '}
+                  {heldPnl == null ? '—' : `${heldPnl >= 0 ? '+' : ''}${fmtMoneyShort(heldPnl, quote, 7)}`}
+                  {heldRoe != null && <span className="ml-0.5 font-normal">({heldRoe >= 0 ? '+' : ''}{fmtPct(heldRoe)}%)</span>}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => window.dispatchEvent(new Event(CLOSE_ON_SCREEN_EVENT))}
+                  className="shrink-0 rounded border border-border bg-panel2 px-2 py-1 font-semibold text-text active:brightness-90"
+                  title={standard ? '포지션 탭에 입력해 둔 청산 수량·지정가로 청산(비어 있으면 전량 시장가)' : '전량 시장가 청산'}
+                >
+                  청산
+                </button>
+              </>
+            )}
+          </div>
+          {listing.pending ? (
+            listingBox('py-1.5')
+          ) : (
+            <div className="grid grid-cols-2 gap-2">
+              {longBtn('py-2.5')}
+              {shortBtn('py-2.5')}
+            </div>
+          )}
+        </div>,
+        mobileBarSlot,
+      )
+    : null;
+
   return (
-    <div className="flex h-full flex-col gap-2 p-2.5">
+    <div ref={panelRef} className="flex h-full scroll-mt-1 flex-col gap-2 p-2.5">
+      {mobileBar}
       {/* 주문 타입 탭 */}
       {standard ? (
         <div className="flex gap-1 rounded-md bg-panel2 p-1 text-xs">
@@ -831,30 +937,16 @@ export default function OrderPanel() {
         <TradeToasts error={error} notice={notice} />
       )}
 
-      {/* 상장 예정 코인 — 롱/숏 대신 남은 시간(§ components/Listing.tsx) */}
-      {listing.pending ? (
-        <div className="mt-auto rounded-md border border-border bg-panel2 py-2 text-center text-sm font-bold text-muted">
-          상장까지 <ListingCountdownText symbol={symbol} className="text-text" />
-          <div className="mt-0.5 text-[10px] font-normal">상장 후 주문할 수 있습니다</div>
-        </div>
-      ) : (
-      <div className="mt-auto grid grid-cols-2 gap-2">
-        <button
-          onClick={() => submit('long')}
-          title="단축키 F9 (연타하면 누른 횟수만큼 주문)"
-          className="rounded-md bg-up py-2 text-sm font-bold text-white transition hover:brightness-110 active:brightness-95"
-        >
-          롱 · Buy <span className="ml-1 hidden text-[10px] font-semibold opacity-70 md:inline">F9</span>
-        </button>
-        <button
-          onClick={() => submit('short')}
-          title="단축키 F10 (연타하면 누른 횟수만큼 주문)"
-          className="rounded-md bg-down py-2 text-sm font-bold text-white transition hover:brightness-110 active:brightness-95"
-        >
-          숏 · Sell <span className="ml-1 hidden text-[10px] font-semibold opacity-70 md:inline">F10</span>
-        </button>
-      </div>
-      )}
+      {/* 상장 예정 코인 — 롱/숏 대신 남은 시간(§ components/Listing.tsx). 모바일에서 아래 바가 있으면 거기에만 그린다(같은 버튼 두 벌 금지). */}
+      {!useBar &&
+        (listing.pending ? (
+          listingBox('mt-auto py-2')
+        ) : (
+          <div className="mt-auto grid grid-cols-2 gap-2">
+            {longBtn('py-2')}
+            {shortBtn('py-2')}
+          </div>
+        ))}
     </div>
   );
 }

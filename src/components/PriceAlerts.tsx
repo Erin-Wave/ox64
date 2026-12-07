@@ -95,7 +95,7 @@ export default function PriceAlerts() {
 
   if (items.length === 0) return null;
   return createPortal(
-    <div className="pointer-events-none fixed inset-x-0 bottom-4 z-[48] flex flex-col items-center gap-1.5 px-4 md:bottom-auto md:top-14">
+    <div className="pointer-events-none fixed inset-x-0 bottom-24 z-[48] flex flex-col items-center gap-1.5 px-4 md:bottom-auto md:top-14">
       {items.map((it) => (
         <button
           key={it.key}
