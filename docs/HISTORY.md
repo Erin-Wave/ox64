@@ -893,3 +893,13 @@ RangeError 로 화면이 통째로 죽는다 — `virtualPrecision(1e-12)=15` �
   state 의 `tw`(입출금·원금·한국 날짜 오늘 손익·기대 수익률) · trades 의 `eb`(거래 직전 자본) · `equity?tf=…&limit=300`(+`before`/`since`) 자본 봉.
 - 검증: public/tf 를 로컬 /tf/ 아래에 띄워(tweb 8734 로 넘김) 헤드리스 Chrome 390×844 — 상대 경로·글꼴 3개 loaded·4xx 0·개요/자산/기록 렌더.
   콘솔의 lwc.js 인라인 스타일 CSP 경고 1건은 전과 같다(로고 꾸밈 규칙은 app.css 로 옮겨 화면엔 영향 없음).
+
+## ox64·TradFi 를 홈 화면 앱 두 개로 + ox64 아이콘이 흰색으로만 보이던 것 — 2026-12-21
+- 제보: 폰에서 ox64 를 앱(홈 화면 아이콘)으로 쓰는데, 크롬으로 ox64.app/tf 를 연 뒤 ox64 아이콘을 누르면 tf 가 열린다 — 둘을 따로 앱으로. 그리고 ox64 아이콘이 흰 바탕에 흰 로고라 하얗게만 보인다.
+- 원인(추정 포함): ox64 에 manifest 가 없어 홈 화면 아이콘이 크롬 바로가기였고(같은 크롬 탭·창을 다시 씀) /tf 도 같은 사이트라 한 창을 나눠 썼다.
+  아이콘은 흰 로고·투명 바탕 PNG 하나뿐이라 안드로이드가 흰 바탕을 깔았다(maskable 아이콘 없음).
+- 수정: ox64 `public/manifest.webmanifest`(id·start_url·scope `/`, standalone) + 어두운 바탕 아이콘(any·maskable·iOS, favicon 도). /tf/ 는 원본 tweb/static 에
+  `manifest.webmanifest`(id `/tf/`, 상대 경로라 /tf/ 로 풀림) + 청록 아이콘을 두고 sync 가 복사·확인. CSP 두 곳에 `manifest-src 'self'`.
+  범위가 겹치므로(/ ⊃ /tf/) 설치 순서는 TradFi 먼저 → ox64(§11).
+- 검증: 빌드(dist)를 로컬에서 실제 경로·CSP 대로 띄워 Chrome CDP — `/`·`/b` 는 앱 id `/`, `/tf/` 는 앱 id `/tf/`, 둘 다 설치 오류 0(`Page.getInstallabilityErrors`)·manifest 오류 0·아이콘 8개 200.
+  아이콘은 원형·스퀴클 마스크로 흰·검은 바탕에 놓아 눈으로 확인. `npm run build` 통과.

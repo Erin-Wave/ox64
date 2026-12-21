@@ -66,11 +66,11 @@ ox64/
 │       ├── crate.ts        GET/POST — 상자깡(§10). ⚠ **한 요청 = 읽기 1행 + 쓰기 1행**(유저 상태 전부가 한 행의 JSON) — 아이템을 행으로 쪼개지 말 것
 │       └── dungeon.ts      GET/POST — 5분 던전(§8). GET 폴링이 곧 동기화 — ⚠ **GET 은 D1 왕복 2회·쓰기 0회** 유지
 ├── public/
-│   ├── favicon.png · fonts/  아이콘(원본 src/resources/images/icon2_256.png) · ProximaNova ttf 4종
+│   ├── favicon.png · icons/ · manifest.webmanifest · fonts/  탭·앱 아이콘(어두운 바탕 — §7 favicon 항목) · 앱 설치 정보(id "/") · ProximaNova ttf 4종
 │   ├── _redirects          `/* /index.html 200` — SPA 폴백(/api/* 는 Functions 가 먼저). /b,/5m,/s1,/c 직접 진입용
 │   ├── _routes.json        ⚠ Functions 를 타는 경로 = `/api/*` + 문서 경로(/, /b, /5m, /s1, /c — *.pages.dev 리다이렉트용) + `/tf`·`/tf/`·`/tf/api/*`(§11 — `/tf/*` 로 넓히면 JS·CSS 까지 함수를 탄다)뿐. 없으면 루트 `_middleware` 때문에 JS·폰트·이미지까지 전부 함수 요청으로 집계됐다(페이지 한 번에 ~15~20건, 무료 10만/일). **새 SPA 경로를 만들면 여기에도**
 │   ├── _headers            `/tf/*` 보안 머리글(CSP 자기 파일만·프레임 금지·noindex) — 화면 문서는 함수가 같은 값을 붙인다(`_tf.ts TF_PAGE_HEADERS`)
-│   ├── tf/                 TradFi 화면 **자동 복사본**(`npm run sync:tf`, 직접 고치지 말 것) — index.html·app.js·app.css·lwc.js(LWC v5 단독 번들)·favicon.svg·fonts/(Proxima Nova woff 3개)
+│   ├── tf/                 TradFi 화면 **자동 복사본**(`npm run sync:tf`, 직접 고치지 말 것) — index.html·app.js·app.css·lwc.js(LWC v5 단독 번들)·favicon.svg·fonts/(Proxima Nova woff 3개)·manifest.webmanifest·icons/(TradFi 앱, id "/tf/")
 │   └── ads.txt             애드센스 판매자 선언(없으면 경고). 정적 파일이 `_redirects` 보다 먼저 매칭
 └── src/                    ── 프론트 ──
     ├── App.tsx             세션확인 → Login 또는 트레이딩 UI(반응형) + 랭킹/설정 모달. PC 2열 그리드의 차트↔포지션 행 높이는 분할선(`hooks/usePanelSplit.ts` — 드래그·더블클릭 원복·↑/↓, localStorage). ⚠ 드래그 중엔 리렌더 없이 그리드 style 만 직접 바꾼다(App 이 다시 그려지면 전 패널이 렌더된다). 분할선은 포지션 패널 **밖**의 별도 그리드 칸(안에 두면 패널 스크롤에 같이 밀린다). **모바일 차트 높이 = 45vh + 아래 패널 지표 1개당 8vh(최대 3개분)** — CSS 변수 `--chart-vh`, PC 는 `md:h-auto`(고정 45vh 면 오실레이터 두세 개에 캔들이 한 줄로 눌렸다). **모바일 롱/숏 = 화면 맨 아래 거래 바**(2026-12-07 — 버튼이 세로 스택 중간의 주문 폼 끝에 있어 차트를 보다 주문하려면 매번 위아래로 스크롤했다): App 이 스크롤 영역 **밖** 맨 아래에 자리(`tradeBarSlot`, `md:hidden`)만 두고 내용은 OrderPanel 이 포털로 그린다(아래). ⚠ 루트 높이 **`100dvh`**(폴백 h-screen) — 폰의 100vh 는 툴바를 숨긴 높이라 툴바가 떠 있으면 맨 아래 바가 그 뒤로 잘린다. `PriceAlerts` 를 한 번 마운트
@@ -338,7 +338,10 @@ npx wrangler pages dev dist        # wrangler.toml 의 D1 바인딩·.dev.vars �
 - **functions/ 타입**: 앱 `tsc -b`(src 전용)엔 안 잡힘. Cloudflare 도 타입체크 안 함. 수동 확인:
   `npx tsc --noEmit --strict --skipLibCheck --target es2022 --module esnext --moduleResolution bundler --lib es2022,dom functions/_shared.ts functions/_trading.ts functions/_middleware.ts functions/api/*.ts cron/index.ts`. WebCrypto 바이트 인자는 `bs()`(BufferSource 캐스팅)로 TS lib 마찰 회피.
 - **로컬 검증(선택)**: `npm run build && npx wrangler d1 execute ox64 --local --file=./schema.sql && npx wrangler pages dev dist` 로 로컬 D1(miniflare)까지 띄워 실제 `/api/order` 호출로 지정가/SL/TP 라이프사이클을 curl 로 검증 가능(`.dev.vars` 에 `SESSION_SECRET` 아무 값이나 채우면 됨, `--local` 이라 prod DB 안 건드림). 매번 세션 시작 시 `--local` D1 은 비어있으니 참고.
-- **favicon**: `public/favicon.png` 교체(원본 `src/resources/images/icon2_256.png`). Vite public/ 은 해시 없이 dist 루트로 복사.
+- **favicon·앱 아이콘**(2026-12-21): 흰 로고(투명 바탕)는 안드로이드 홈 화면에서 흰 바탕 위 흰 로고가 돼 안 보였다 → 7×7 로고(원본 `src/resources/images/icon2_256.png` 와 같은 칸)를
+  **어두운 바탕 #0B0D0F** 위에: `favicon.png`(256, 둥근 사각) · `icons/ox64-{192,512}.png`(둥근, any) · `icons/ox64-maskable-{192,512}.png`(꽉 찬 사각, 로고 ~52% — 안전 영역 80% 원 안)
+  · `icons/ox64-180.png`(iOS apple-touch-icon). 칸 크기는 정수 px(192→16·512→42, 마스크 14·38). `manifest.webmanifest` = id·start_url·scope `/`, standalone(§11 앱 두 개).
+  Vite public/ 은 해시 없이 dist 루트로 복사.
 - **⚠ 워드마크 로고 = 인라인 SVG(`src/components/Logo.tsx`)**: 화면의 "ox64" 워드마크는 **15×3 픽셀 아트를 그대로 옮긴 SVG 컴포넌트**다. 예전엔 `src/resources/images/icon_256.png` 를 `import` 해 `<img className="h-9 w-9">` 로 그렸는데 세 가지가 겹쳐 흐릿했다: (1) 잉크는 225×45 인데 캔버스가 256×256 이라 **위아래 41% 가 투명 여백** → 실제 글자가 ~6px 높이로만 렌더, (2) **5:1 워드마크를 정사각형에 넣어** 비율이 찌그러짐, (3) 아트 1픽셀이 CSS 2.1px 같은 **비정수 배율**로 축소되며 브라우저 보간(블러). SVG 는 보간이 없고(`shape-rendering="crispEdges"`) `fill="currentColor"` 라 부모 `text-*` 색을 따라간다 — **흰색 PNG 가 라이트 테마에서 배경에 묻히던 문제도 함께 해결**. 크기는 `className` 으로 주되 **높이를 3의 배수**로(아트 1픽셀이 정수 px: 헤더 18px→6px/칸, 로그인 36px→12px/칸) 하고 **폭은 `w-auto`**(정사각형 금지). 로고 모양을 바꾸려면 `Logo.tsx` 의 `GRID` 문자열을 수정. 원본 PNG 는 favicon 용으로 남아있다(`public/favicon.png`). (index.html `<title>` 의 "ox64" 는 탭 제목이라 유지.)
 - **API 500 진단**: `functions/_shared.safe()`(핸들러 예외→500+메시지) + `missingEnv()`(D1/SECRET 미설정을 한국어로 안내)로 감쌈. 클라(`api.ts req`)가 `error` 필드를 그대로 throw→Login 화면에 표시. "HTTP 500"만 뜨고 원인 불명이면 이 래핑이 빠진 것.
 - **폰트 = Proxima Nova(전체)**: `public/fonts/*.ttf` + `index.css` `@font-face`(weight 300/400/600/800), body/tailwind sans+mono 모두 Proxima. **한글 글리프 없음** → CJK 폴백(Apple SD Gothic/Malgun) 유지 필수. mono 도 Proxima라 숫자 정렬은 `font-variant-numeric: tabular-nums`.
@@ -857,6 +860,9 @@ npx wrangler pages dev dist        # wrangler.toml 의 D1 바인딩·.dev.vars �
   트레이딩 API 다), 401·403 을 "로그인 필요"로 읽게 한다. 바꿀 자리를 못 찾으면 멈춘다(원본 모양이 바뀐 것 — 규칙을 같이 고칠 것). 상대 경로라
   **`/tf/` 끝의 / 가 필수**(`/tf` 는 함수가 308). 글꼴 `fonts/*.woff` 도 복사하므로 CSP 두 곳(`_tf.ts TF_PAGE_HEADERS`·`_headers`)에 `font-src 'self'` 가 있어야 한다.
   **주소는 넷뿐**(Worker 화이트리스트 — 늘리면 `ox64-tf` 수동 재배포): 새 자료는 tweb 이 기존 응답에 덧붙인다(state 의 `tw`·trades 의 `eb`·`equity?tf=` 봉).
+- **앱 두 개**(2026-12-21 — 사용자 "ox64 앱을 누르면 tf 가 열림"): /tf/ 는 자기 manifest(`public/tf/manifest.webmanifest` — id `/tf/`, start_url·scope `./` = /tf/, 청록 아이콘)로
+  ox64 앱(id `/`, 범위 `/`)과 **다른 앱**이다. ⚠ 범위가 겹쳐(/ ⊃ /tf/) 안드로이드 크롬은 ox64 앱이 먼저 깔려 있으면 /tf/ 에서 '앱 설치' 대신 'ox64 앱에서 열기'를
+  보일 수 있다 → **TradFi 를 먼저, ox64 를 나중에** 설치. CSP 두 곳에 `manifest-src 'self'`. sync 가 manifest 의 상대 경로·id 를 확인하고 아이콘까지 복사한다.
 - **응답 코드**(화면 탭 밑 알림 줄 문구가 갈린다): 401·403 로그인 · **502 = PC·터널 끊김**(VPC fetch 예외, 8초 타임아웃) · **503 = 엔진 꺼짐**(tweb 이 준 것 그대로).
 - **PC 쪽**: cloudflared = `%LOCALAPPDATA%/cloudflared/cloudflared.exe`(2026.12.0, VPC 는 2025.7.0 이상·QUIC 필수 — UDP 7844 가 막히면 /tf 만 502),
   토큰 = `%USERPROFILE%/.cloudflared/ox64-tf.token`(⚠ 비밀, 레포 밖), 로그 = `%LOCALAPPDATA%/cloudflared/ox64-tf.log`. 로그인 시 HKCU Run `ox64TfTunnel` →
