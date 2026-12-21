@@ -66,7 +66,7 @@ ox64/
 │       ├── crate.ts        GET/POST — 상자깡(§10). ⚠ **한 요청 = 읽기 1행 + 쓰기 1행**(유저 상태 전부가 한 행의 JSON) — 아이템을 행으로 쪼개지 말 것
 │       └── dungeon.ts      GET/POST — 5분 던전(§8). GET 폴링이 곧 동기화 — ⚠ **GET 은 D1 왕복 2회·쓰기 0회** 유지
 ├── public/
-│   ├── favicon.png · icons/ · manifest.webmanifest · fonts/  탭·앱 아이콘(어두운 바탕 — §7 favicon 항목) · 앱 설치 정보(id "/") · ProximaNova ttf 4종
+│   ├── favicon.png · icons/ · manifest.webmanifest · fonts/  탭·앱 아이콘(어두운 바탕 — §6 favicon·앱 아이콘 항목) · 앱 설치 정보(id "/") · ProximaNova ttf 4종
 │   ├── _redirects          `/* /index.html 200` — SPA 폴백(/api/* 는 Functions 가 먼저). /b,/5m,/s1,/c 직접 진입용
 │   ├── _routes.json        ⚠ Functions 를 타는 경로 = `/api/*` + 문서 경로(/, /b, /5m, /s1, /c — *.pages.dev 리다이렉트용) + `/tf`·`/tf/`·`/tf/api/*`(§11 — `/tf/*` 로 넓히면 JS·CSS 까지 함수를 탄다)뿐. 없으면 루트 `_middleware` 때문에 JS·폰트·이미지까지 전부 함수 요청으로 집계됐다(페이지 한 번에 ~15~20건, 무료 10만/일). **새 SPA 경로를 만들면 여기에도**
 │   ├── _headers            `/tf/*` 보안 머리글(CSP 자기 파일만·프레임 금지·noindex) — 화면 문서는 함수가 같은 값을 붙인다(`_tf.ts TF_PAGE_HEADERS`)
