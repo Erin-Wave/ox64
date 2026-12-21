@@ -70,7 +70,7 @@ ox64/
 │   ├── _redirects          `/* /index.html 200` — SPA 폴백(/api/* 는 Functions 가 먼저). /b,/5m,/s1,/c 직접 진입용
 │   ├── _routes.json        ⚠ Functions 를 타는 경로 = `/api/*` + 문서 경로(/, /b, /5m, /s1, /c — *.pages.dev 리다이렉트용) + `/tf`·`/tf/`·`/tf/api/*`(§11 — `/tf/*` 로 넓히면 JS·CSS 까지 함수를 탄다)뿐. 없으면 루트 `_middleware` 때문에 JS·폰트·이미지까지 전부 함수 요청으로 집계됐다(페이지 한 번에 ~15~20건, 무료 10만/일). **새 SPA 경로를 만들면 여기에도**
 │   ├── _headers            `/tf/*` 보안 머리글(CSP 자기 파일만·프레임 금지·noindex) — 화면 문서는 함수가 같은 값을 붙인다(`_tf.ts TF_PAGE_HEADERS`)
-│   ├── tf/                 TradFi 화면 **자동 복사본**(`npm run sync:tf`, 직접 고치지 말 것) — index.html·app.js·app.css·lwc.js(LWC v5 단독 번들)·favicon.svg
+│   ├── tf/                 TradFi 화면 **자동 복사본**(`npm run sync:tf`, 직접 고치지 말 것) — index.html·app.js·app.css·lwc.js(LWC v5 단독 번들)·favicon.svg·fonts/(Proxima Nova woff 3개)
 │   └── ads.txt             애드센스 판매자 선언(없으면 경고). 정적 파일이 `_redirects` 보다 먼저 매칭
 └── src/                    ── 프론트 ──
     ├── App.tsx             세션확인 → Login 또는 트레이딩 UI(반응형) + 랭킹/설정 모달. PC 2열 그리드의 차트↔포지션 행 높이는 분할선(`hooks/usePanelSplit.ts` — 드래그·더블클릭 원복·↑/↓, localStorage). ⚠ 드래그 중엔 리렌더 없이 그리드 style 만 직접 바꾼다(App 이 다시 그려지면 전 패널이 렌더된다). 분할선은 포지션 패널 **밖**의 별도 그리드 칸(안에 두면 패널 스크롤에 같이 밀린다). **모바일 차트 높이 = 45vh + 아래 패널 지표 1개당 8vh(최대 3개분)** — CSS 변수 `--chart-vh`, PC 는 `md:h-auto`(고정 45vh 면 오실레이터 두세 개에 캔들이 한 줄로 눌렸다). **모바일 롱/숏 = 화면 맨 아래 거래 바**(2026-12-07 — 버튼이 세로 스택 중간의 주문 폼 끝에 있어 차트를 보다 주문하려면 매번 위아래로 스크롤했다): App 이 스크롤 영역 **밖** 맨 아래에 자리(`tradeBarSlot`, `md:hidden`)만 두고 내용은 OrderPanel 이 포털로 그린다(아래). ⚠ 루트 높이 **`100dvh`**(폴백 h-screen) — 폰의 100vh 는 툴바를 숨긴 높이라 툴바가 떠 있으면 맨 아래 바가 그 뒤로 잘린다. `PriceAlerts` 를 한 번 마운트
@@ -855,16 +855,17 @@ npx wrangler pages dev dist        # wrangler.toml 의 D1 바인딩·.dev.vars �
   만 — 엔진 8732 는 못 간다) 하나이고 그 바인딩은 `ox64-tf` 만 가진다. tweb 도 GET 넷만 넘기고 Host 허용 목록(127.0.0.1)으로 걸러 이중이다.
 - **화면 = 자동 복사본**: `npm run sync:tf` 가 tweb/static 을 public/tf 로 복사하며 절대 경로(`/app.js`, `/api/state`)를 상대 경로로 바꾸고(ox64 의 `/api/*` 는
   트레이딩 API 다), 401·403 을 "로그인 필요"로 읽게 한다. 바꿀 자리를 못 찾으면 멈춘다(원본 모양이 바뀐 것 — 규칙을 같이 고칠 것). 상대 경로라
-  **`/tf/` 끝의 / 가 필수**(`/tf` 는 함수가 308).
-- **응답 코드**(화면 칩 문구가 갈린다): 401·403 로그인 · **502 = PC·터널 끊김**(VPC fetch 예외, 8초 타임아웃) · **503 = 엔진 꺼짐**(tweb 이 준 것 그대로).
+  **`/tf/` 끝의 / 가 필수**(`/tf` 는 함수가 308). 글꼴 `fonts/*.woff` 도 복사하므로 CSP 두 곳(`_tf.ts TF_PAGE_HEADERS`·`_headers`)에 `font-src 'self'` 가 있어야 한다.
+  **주소는 넷뿐**(Worker 화이트리스트 — 늘리면 `ox64-tf` 수동 재배포): 새 자료는 tweb 이 기존 응답에 덧붙인다(state 의 `tw`·trades 의 `eb`·`equity?tf=` 봉).
+- **응답 코드**(화면 탭 밑 알림 줄 문구가 갈린다): 401·403 로그인 · **502 = PC·터널 끊김**(VPC fetch 예외, 8초 타임아웃) · **503 = 엔진 꺼짐**(tweb 이 준 것 그대로).
 - **PC 쪽**: cloudflared = `%LOCALAPPDATA%/cloudflared/cloudflared.exe`(2026.12.0, VPC 는 2025.7.0 이상·QUIC 필수 — UDP 7844 가 막히면 /tf 만 502),
   토큰 = `%USERPROFILE%/.cloudflared/ox64-tf.token`(⚠ 비밀, 레포 밖), 로그 = `%LOCALAPPDATA%/cloudflared/ox64-tf.log`. 로그인 시 HKCU Run `ox64TfTunnel` →
   `pythonw tf/tunnel.py`(창 없이 띄우고 죽으면 다시). tweb 자체는 그쪽 프로젝트의 HKCU Run `TradFiWeb1201`. **PC 가 꺼지면 /tf 는 "PC 연결 안 됨"**.
 - **Cloudflare 쪽 자원**: 터널 `ox64-tf`(471a9d44-8173-49ae-8c05-80e24d53fe7d, `wrangler tunnel create`) · VPC 서비스 `ox64-tweb`(01a248c3-…, `tf/wrangler.toml`
   주석에 다시 만드는 명령) · Worker `ox64-tf`(**수동 배포** `cd tf && npx wrangler deploy` — Pages 의 `[[services]]` 가 이걸 가리키므로 먼저 있어야 한다).
   토큰을 다시 받으려면 API `GET /accounts/<id>/cfd_tunnel/<터널 id>/token`(wrangler 로그인 토큰으로 된다).
-- **비용**: D1 0. 요청 수만 — 보는 동안 시간당 ~960건(상태 5초 = 720 + 거래·자산), 탭 숨기면 0(§6 표). 10시간 보면 하루 요청 예산(9.5만)의 ~10%.
-  자산 `since_ms=0` 이 한 번에 ~200KB(1분 점 전체, 엔진이 3000점 넘으면 솎는다)라 1분마다 그만큼 PC 에서 올라간다.
+- **비용**: D1 0. 요청 수만 — 보는 동안 시간당 ~720~840건(상태 5초 = 720 + 거래 30초는 이력·기록 탭일 때만 + 자산 봉 1분은 자산 탭일 때만), 탭 숨기면 0(§6 표).
+  10시간 보면 하루 요청 예산(9.5만)의 ~9%. 자산은 봉 300개씩(`equity?tf=3600&limit=300`, 왼쪽으로 옮기면 `before=` 로 더) — 예전 `since_ms=0` ~200KB 를 1분마다 받던 것은 없앴다(2026-12-21).
 - 로컬 검증: `cd tf && npx wrangler dev --port 8790`(VPC 는 remote 라 로컬에서도 실제 터널을 탄다) + `npx wrangler pages dev dist --binding TF_VIEWERS=<로컬 uid>`
   (서비스 바인딩이 위 dev 에 붙는다, `[connected]`). 로컬 D1 에 아무 이름으로 로그인한 uid 를 넣으면 된다.
 

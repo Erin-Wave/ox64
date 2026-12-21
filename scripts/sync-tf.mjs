@@ -3,9 +3,10 @@
 // 원본은 사이트 맨 위(/)에서 도는 것을 전제로 절대 경로(/app.js, /api/state)를 쓴다. ox64 에선 /api/* 가 트레이딩 API 라
 // 그대로 두면 엉뚱한 곳을 부른다 → 상대 경로로 바꿔 /tf/ 아래로 풀리게 하고, ox64 세션이 풀렸을 때(401·403)를 로그인 필요로 읽게 한다.
 // 바꿀 자리를 못 찾거나 절대 경로가 남으면 멈춘다(원본 모양이 바뀐 것 — 이 스크립트의 바꾸기 규칙을 같이 고칠 것).
+// 글꼴(fonts/*.woff — Proxima Nova 라틴 글자만, 2026-12-21)도 함께 복사한다. 화면 CSP 에 font-src 'self' 가 있어야 보인다(functions/_tf.ts · public/_headers).
 //
 // 쓰기: node scripts/sync-tf.mjs [원본 static 폴더]   (기본: D:/Project/harness/invest/1201/tweb/static, 또는 환경변수 TWEB_STATIC)
-import { readFileSync, writeFileSync, mkdirSync, copyFileSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdirSync, copyFileSync, readdirSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -33,7 +34,7 @@ writeFileSync(join(OUT, 'index.html'), html);
 
 let js = readFileSync(join(SRC, 'app.js'), 'utf8');
 js = rewrite('app.js', js, [
-  [/get\('\/api\//g, "get('api/", 4],
+  [/get\((['`])\/api\//g, 'get($1api/', 4],
   // 원본은 Access 로그인이 풀리면 HTML 이 오는 것으로 판단한다 — ox64 는 JSON 401(로그인)·403(허용 안 된 계정)으로 답한다
   [/if \(!ct\.includes\('json'\)\) throw/g, "if (r.status === 401 || r.status === 403 || !ct.includes('json')) throw", 1],
   [/'다시 로그인 필요 — 새로고침'/g, "'ox64 로그인 필요 — 새로고침'", 1],
@@ -42,6 +43,10 @@ if (/['"`]\/api\//.test(js)) throw new Error('app.js: 절대 경로 /api/ 가 �
 writeFileSync(join(OUT, 'app.js'), `// ${MARK}\n${js}`);
 
 for (const f of ['app.css', 'lwc.js', 'favicon.svg', 'LICENSE-lightweight-charts.txt']) copyFileSync(join(SRC, f), join(OUT, f));
+mkdirSync(join(OUT, 'fonts'), { recursive: true });
+const fonts = readdirSync(join(SRC, 'fonts')).filter((f) => f.endsWith('.woff'));
+if (fonts.length < 3) throw new Error(`fonts: woff 가 ${fonts.length}개 — Regular·Semibold·Extrabold 가 있어야 합니다`);
+for (const f of fonts) copyFileSync(join(SRC, 'fonts', f), join(OUT, 'fonts', f));
 if (/url\(\s*['"]?\/(?!\/)/.test(readFileSync(join(OUT, 'app.css'), 'utf8'))) throw new Error('app.css: 절대 경로 url(/…) 가 있습니다');
 
 console.log(`public/tf ← ${SRC}`);
