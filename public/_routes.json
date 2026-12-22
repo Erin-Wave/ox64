@@ -9,7 +9,9 @@
     "/c",
     "/tf",
     "/tf/",
-    "/tf/api/*"
+    "/tf/api/*",
+    "/xn",
+    "/xn/"
   ],
   "exclude": []
 }

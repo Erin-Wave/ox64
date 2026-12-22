@@ -7,7 +7,7 @@
 > 프론트(정적 SPA) + 백엔드(Cloudflare Pages Functions) 를 **한 레포·한 배포**로 운영.
 
 > **이 문서 읽는 법** — §1~§3 = 구조 · §4 = 체결·정산 규칙(돈이 걸린 부분) · §5 = 배포·마이그레이션 ·
-> **§6 = D1 예산과 함정(새 기능을 얹기 전에 반드시 볼 것)** · §7~§10 = 트레이딩과 분리된 독립 게임 셋 · §11 = TradFi 봇 현황(/tf, 운영자 전용) · §12 = 백로그.
+> **§6 = D1 예산과 함정(새 기능을 얹기 전에 반드시 볼 것)** · §7~§10 = 트레이딩과 분리된 독립 게임 셋 · §11 = TradFi 봇 현황(/tf, 운영자 전용) · §12 = 백로그 · §13 = XNova(/xn).
 > **⚠ 표시는 "여기서 실제로 사고가 났다"는 뜻**이다 — 그 규칙을 되돌리기 전에 문단을 끝까지 읽을 것.
 > 완료된 작업의 이력·실측치는 [docs/HISTORY.md](docs/HISTORY.md) 에 있다(§12). `AGENTS.md` 는 이 파일을 가리키는
 > 포인터이므로 내용은 **여기에만** 쓴다.
@@ -54,6 +54,7 @@ ox64/
 │   ├── _dungeonEngine.ts   5분 던전 순수 게임 로직(D1 없음) — 셔플/덱빌드/드로우/요구치/함정/adaptReq
 │   ├── _tf.ts              TradFi 봇 현황(§11) — 허용 계정 판정(`tfViewer`: 세션 uid ∈ 비밀값 `TF_VIEWERS`, D1 없음)·거절 화면·보안 머리글
 │   ├── tf/                 index.ts = GET /tf/(허용 계정만 public/tf/index.html, /tf → /tf/ 308) · api/[[path]].ts = GET /tf/api/* → 서비스 바인딩 TF
+│   ├── xn/index.ts         GET /xn — XNova 입구(§13): 세션 확인 → 입장표를 붙인 https://xn.ox64.app 전체 화면 틀(미로그인 401 안내, D1 0)
 │   └── api/
 │       ├── login.ts        POST (없는 이름=가입, 있으면 패스코드 검증 → 쿠키 30일) · logout.ts POST
 │       ├── state.ts        GET (checkTriggers 후 계정 상태). **`?tick=<pair>` 통합 폴링** — 호가·체결·캔들(+`&state=1` 계정)을 한 요청으로(§6). ⚠ 이 파일이 `api/spot.ts` 를 import 하는 방향이어야 한다(반대면 순환)
@@ -68,7 +69,7 @@ ox64/
 ├── public/
 │   ├── favicon.png · icons/ · manifest.webmanifest · fonts/  탭·앱 아이콘(어두운 바탕 — §6 favicon·앱 아이콘 항목) · 앱 설치 정보(id "/") · ProximaNova ttf 4종
 │   ├── _redirects          `/* /index.html 200` — SPA 폴백(/api/* 는 Functions 가 먼저). /b,/5m,/s1,/c 직접 진입용
-│   ├── _routes.json        ⚠ Functions 를 타는 경로 = `/api/*` + 문서 경로(/, /b, /5m, /s1, /c — *.pages.dev 리다이렉트용) + `/tf`·`/tf/`·`/tf/api/*`(§11 — `/tf/*` 로 넓히면 JS·CSS 까지 함수를 탄다)뿐. 없으면 루트 `_middleware` 때문에 JS·폰트·이미지까지 전부 함수 요청으로 집계됐다(페이지 한 번에 ~15~20건, 무료 10만/일). **새 SPA 경로를 만들면 여기에도**
+│   ├── _routes.json        ⚠ Functions 를 타는 경로 = `/api/*` + 문서 경로(/, /b, /5m, /s1, /c — *.pages.dev 리다이렉트용) + `/tf`·`/tf/`·`/tf/api/*`(§11 — `/tf/*` 로 넓히면 JS·CSS 까지 함수를 탄다) + `/xn`·`/xn/`(§13)뿐. 없으면 루트 `_middleware` 때문에 JS·폰트·이미지까지 전부 함수 요청으로 집계됐다(페이지 한 번에 ~15~20건, 무료 10만/일). **새 SPA 경로를 만들면 여기에도**
 │   ├── _headers            `/tf/*` 보안 머리글(CSP 자기 파일만·프레임 금지·noindex) — 화면 문서는 함수가 같은 값을 붙인다(`_tf.ts TF_PAGE_HEADERS`)
 │   ├── tf/                 TradFi 화면 **자동 복사본**(`npm run sync:tf`, 직접 고치지 말 것) — index.html·app.js·app.css·lwc.js(LWC v5 단독 번들)·favicon.svg·fonts/(Proxima Nova woff 3개)·manifest.webmanifest·icons/(TradFi 앱, id "/tf/")
 │   └── ads.txt             애드센스 판매자 선언(없으면 경고). 정적 파일이 `_redirects` 보다 먼저 매칭
@@ -614,6 +615,7 @@ npx wrangler pages dev dist        # wrangler.toml 의 D1 바인딩·.dev.vars �
     | `Leaderboard` → `/api/leaderboard` | 5s (모달 열렸을 때만, 탭 숨기면 정지) | **0** (읽기 전용) |
     | `useDungeonStore` → `/api/dungeon` GET | 0.5~4s (탭 숨기면 정지) | **0** (§8 — 계정당 평생 1회 stats INSERT 제외) |
     | `/tf/` 화면 → `/tf/api/*` (§11, 허용 계정만) | 상태 5s · 거래 30s · 자산 60s×2 (탭 숨기면 정지) | **0** (D1 미접촉 — PC 로 프록시) | ~960/시 |
+    | `/xn` 게임(§13) | 열 때 1건 + 화면을 누를 때마다 Worker `ox64-xn` 1건 | **0** | 사람이 누르는 만큼 |
     | `useMarkPrices` → OKX | 1.2s | **0** (외부 API, D1 미접촉) |
     | 퍼즐 | 폴링 없음 | 클릭당 2~3행 |
     | 상자깡(§10) | 랭킹 모달을 **열었을 때만** 5s (탭 숨기면 정지) | 액션당 **1행**(유저의 모든 상태가 crate_stats 한 행이라 개봉 10연도 1행), 랭킹 폴링은 **쓰기 0** |
@@ -889,3 +891,22 @@ npx wrangler pages dev dist        # wrangler.toml 의 D1 바인딩·.dev.vars �
 - [ ] 원화 마켓 — 상장폐지 정산 규칙(마지막 가격으로 정산) · 예비 시세 소스(업비트, Cloudflare 에서 미검증) · 거래량 적은 코인의 레버리지 상한 · 심볼 추가(§4 원화 마켓)
 - [ ] 펀딩비 반영
 - [ ] 랭킹 새로고침 최적화(현재 5초 폴링 → 서버 캐시/집계)
+
+## 13. XNova (ox64.app/xn, `functions/xn/index.ts`, 2026-12-22)
+
+> 오픈소스 웹 전략 게임 XNova(PHP)를 이 PC 의 도커에서 돌려 ox64 에 로그인한 사람에게 연 것. 트레이딩과 무관하고 ox64 는 **입구**일 뿐 —
+> 게임 소스·운영 방법은 `D:/Project/Reference/Game/xnova-main`(`deploy/README.md`).
+
+```
+브라우저 → /xn (Pages 함수: ox64 세션 확인 → 60초짜리 입장표를 붙인 전체 화면 iframe)
+        → https://xn.ox64.app/_enter (Worker ox64-xn: 입장표 → 문 쿠키 24시간) → 스킨·그림·css·js 는 Worker 정적 자산에서 바로
+        → Workers VPC 서비스 ox64-xnova → 터널 ox64-xn(도커 안 cloudflared) → 10.213.77.10:8080 PHP → MariaDB
+```
+
+- **⚠ 게임은 다른 출처(xn.ox64.app)에서만 돈다** — 옛 PHP 화면이라 CSP 에 `'unsafe-inline' 'unsafe-eval'` 이 필요하다. ox64.app 아래로 옮기면 게임의
+  스크립트 구멍 하나가 곧 `/api/order`·`/tf` 를 부르는 구멍이 된다. 껍데기(`/xn`)의 iframe 은 `sandbox` 로 묶는다.
+- **입장표** = `uid.만료초.HMAC-SHA256("enter|uid|만료초")`. 비밀값 `XN_GATE_SECRET` 이 Pages 와 Worker 에 **같은 값**으로 있어야 한다(원본 = 게임 폴더
+  `deploy/secrets/gate_secret`). 모양을 바꾸면 Worker(`deploy/worker/src/index.ts`)도 같이 바꿔 배포한다.
+- Worker·터널·VPC 는 이 레포에 없다(게임 폴더에서 수동 배포). PC 나 Docker Desktop 이 꺼지면 틀 안에 "게임 서버에 닿지 못했습니다"(502)가 나온다.
+- **비용**: D1 0. 요청 = `/xn` 을 열 때 1건 + 게임 화면을 누를 때마다 Worker 1건(하루 10만 건 한도를 ox64 와 나눠 쓴다, 한 사람 분당 240건에서 끊는다).
+  그림·css·js 는 정적 자산이라 세지 않는다.

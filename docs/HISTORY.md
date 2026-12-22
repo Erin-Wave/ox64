@@ -903,3 +903,9 @@ RangeError 로 화면이 통째로 죽는다 — `virtualPrecision(1e-12)=15` �
   범위가 겹치므로(/ ⊃ /tf/) 설치 순서는 TradFi 먼저 → ox64(§11).
 - 검증: 빌드(dist)를 로컬에서 실제 경로·CSP 대로 띄워 Chrome CDP — `/`·`/b` 는 앱 id `/`, `/tf/` 는 앱 id `/tf/`, 둘 다 설치 오류 0(`Page.getInstallabilityErrors`)·manifest 오류 0·아이콘 8개 200.
   아이콘은 원형·스퀴클 마스크로 흰·검은 바탕에 놓아 눈으로 확인. `npm run build` 통과.
+
+## XNova 를 ox64.app/xn 으로 — 2026-12-22
+
+- 요청: PC 에 받아 둔 XNova 엔진 둘 중 더 나은 것을 골라 ox64.app/xn 에서 돌아가게. 사용자 선택 = 이 PC 의 도커 · ox64 로그인한 사람만 · 한국어 · 원작 속도.
+- Pages 는 PHP·MySQL 을 못 돌리므로 /tf 와 같은 길(Worker + Workers VPC + 터널)을 쓰되, 게임은 별도 출처 xn.ox64.app 에 두고 /xn 은 로그인 확인과 전체 화면 틀만 맡는다(§13).
+- 이 레포의 변경: `functions/xn/index.ts`, `public/_routes.json`(`/xn`·`/xn/`), Pages 비밀값 `XN_GATE_SECRET`. 게임 쪽 변경·시험 기록은 게임 폴더에 있다.
