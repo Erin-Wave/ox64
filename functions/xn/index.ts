@@ -1,49 +1,42 @@
-import { type Env, getSession } from '../_shared';
-
 /**
- * GET /xn — XNova(우주 전략 게임) 입구(CLAUDE.md §13). 게임은 별도 출처 https://xn.ox64.app(Worker ox64-xn → 터널 → 이 PC 의 도커)에서 돌고,
- * 여기서는 ox64 로그인을 확인한 뒤 60초짜리 입장표를 붙인 전체 화면 틀만 내준다.
- * ⚠ 게임을 ox64.app 안에서 바로 내주지 말 것 — 옛 PHP 화면에 스크립트 구멍이 하나라도 있으면 같은 출처인 /api/order·/tf 를 부를 수 있다.
- * ⚠ 입장표 모양(`uid.만료초.HMAC-SHA256("enter|uid|만료초")`)은 Worker 쪽(`xnova-main/deploy/worker/src/index.ts`)과 같아야 한다.
+ * GET /xn — XNova(우주 전략 게임)로 보내는 안내 화면(CLAUDE.md §13). 게임은 별도 출처이자 따로 설치하는 앱인 https://xn.ox64.app 에서 돈다.
+ * 로그인 확인은 게임 쪽 입구 화면이 /xn/pass 로 한다.
+ * ⚠ 여기서 게임을 열지 말 것(틀로든, ox64 앱 안에서의 자동 이동으로든) — /xn 은 ox64 앱의 범위(/) 안이고, 안드로이드는 앱 아이콘을 누르면 처음 화면이
+ *   아니라 보던 화면을 다시 띄운다. 게임을 여기서 열었더니 ox64 아이콘을 눌러도 게임이 나왔다(2026-12-23 제보). 그래서 앱 안이면 설치 방법만 보여주고,
+ *   사람이 떠나면 ox64 첫 화면으로 되돌려 놓는다. 새 창으로 여는 링크는 XNova 앱이 깔려 있을 때만 그 앱으로 넘어간다(없으면 ox64 앱 안에서 열린다).
  */
-interface XnEnv extends Env {
-  XN_GATE_SECRET?: string;
-}
 const GAME = 'https://xn.ox64.app';
-const PASS_SECONDS = 60;
 
-export async function onRequestGet({ request, env }: { request: Request; env: XnEnv }): Promise<Response> {
-  const s = await getSession(request, env);
-  if (!s) return page(401, card('ox64 에 로그인해야 할 수 있는 게임입니다. 로그인한 뒤 이 주소를 다시 열어 주세요.'));
-  if (!env.XN_GATE_SECRET) return page(500, card('서버 설정이 빠져 있습니다(XN_GATE_SECRET).'));
-  // 틀 안 화면이 바깥 주소를 멋대로 바꾸지 못하게 sandbox 로 묶는다(사람이 누른 이동·새 창은 된다)
-  return page(
-    200,
-    `<iframe src="${GAME}/_enter?t=${await pass(s.uid, env.XN_GATE_SECRET)}" title="XNova" sandbox="allow-scripts allow-same-origin allow-forms allow-modals allow-popups allow-popups-to-escape-sandbox allow-top-navigation-by-user-activation"></iframe>`,
-  );
-}
+const SCRIPT = `(function () {
+  var open = document.getElementById('open'), copy = document.getElementById('copy');
+  if (!matchMedia('(display-mode: standalone)').matches && navigator.standalone !== true) { location.replace(open.href); return; }
+  document.getElementById('say').textContent = 'XNova는 ox64와 따로 설치하는 앱입니다. ' + ('standalone' in navigator
+    ? '사파리에서 xn.ox64.app 을 열고 공유 단추를 누른 다음 "홈 화면에 추가"를 고르면'
+    : '크롬에서 xn.ox64.app 을 열고 "설치"를 누르면') + ' 홈 화면에 XNova 아이콘이 생깁니다.';
+  copy.hidden = false;
+  copy.addEventListener('click', function () {
+    navigator.clipboard.writeText('https://xn.ox64.app').then(function () { copy.textContent = '복사했습니다'; }, function () { copy.textContent = '복사하지 못했습니다'; });
+  });
+  open.textContent = '이미 설치했다면 XNova 열기';
+  open.className = '';
+  open.target = '_blank';
+  document.addEventListener('visibilitychange', function () { if (document.hidden) { location.replace('/'); } });
+})();`;
 
-async function pass(uid: string, secret: string): Promise<string> {
-  const until = Math.floor(Date.now() / 1000) + PASS_SECONDS;
-  const enc = new TextEncoder();
-  const key = await crypto.subtle.importKey('raw', enc.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
-  const mac = new Uint8Array(await crypto.subtle.sign('HMAC', key, enc.encode(`enter|${uid}|${until}`)));
-  return `${uid}.${until}.${btoa(String.fromCharCode(...mac)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')}`;
-}
-
-const card = (msg: string) => `<div class="c"><h1>XNova</h1><p>${msg}</p><a href="/">ox64 로 가기</a></div>`;
-
-function page(status: number, body: string): Response {
+export function onRequestGet(): Response {
+  const nonce = crypto.randomUUID();
   const html = `<!doctype html><html lang="ko"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex, nofollow">
 <meta name="color-scheme" content="dark"><meta name="theme-color" content="#0F1730"><title>XNova</title><link rel="icon" href="${GAME}/favicon.ico">
 <style>html,body{margin:0;height:100%;background:#0F1730;color:#E6EBFB;font-family:'Segoe UI','Malgun Gothic','Apple SD Gothic Neo',sans-serif}
-body{display:flex;align-items:center;justify-content:center}iframe{position:fixed;inset:0;width:100%;height:100%;border:0}
-.c{max-width:360px;padding:28px 24px;margin:16px;background:#1B2745;border:1px solid #33497D;border-radius:14px;text-align:center}
-h1{font-size:18px;margin:0 0 10px}p{font-size:14px;line-height:1.6;color:#A9B6D3;margin:0 0 18px}a{display:inline-block;padding:9px 18px;
-border-radius:9px;background:#59C9E0;color:#04131A;font-weight:600;text-decoration:none}</style></head><body>${body}</body></html>`;
+body{display:flex;align-items:center;justify-content:center}
+.c{max-width:360px;padding:28px 24px;margin:16px;background:#1B2745;border:1px solid #33497D;border-radius:14px;text-align:center;word-break:keep-all}
+h1{font-size:18px;margin:12px 0 8px}p{font-size:15px;line-height:1.6;color:#A9B6D3;margin:0 0 18px}
+a,button{display:block;box-sizing:border-box;width:100%;margin-top:10px;padding:0;border-radius:10px;border:1px solid #33497D;background:none;color:#E6EBFB;font-family:inherit;font-size:15px;font-weight:600;line-height:46px;text-decoration:none;cursor:pointer}
+.main{background:#59C9E0;border-color:#59C9E0;color:#04131A}[hidden]{display:none}</style></head><body><div class="c"><img src="${GAME}/images/app/xn-192.png" width="72" height="72" alt="">
+<h1>XNova</h1><p id="say">게임으로 넘어가고 있습니다.</p><button id="copy" class="main" type="button" hidden>주소 복사</button><a id="open" class="main" href="${GAME}/" rel="noopener">XNova 열기</a><a href="/">ox64로 가기</a></div>
+<script nonce="${nonce}">${SCRIPT}</script></body></html>`;
   return new Response(html, {
-    status,
     headers: {
       'content-type': 'text/html; charset=utf-8',
       'cache-control': 'no-store',
@@ -51,7 +44,7 @@ border-radius:9px;background:#59C9E0;color:#04131A;font-weight:600;text-decorati
       'x-robots-tag': 'noindex, nofollow',
       'referrer-policy': 'no-referrer',
       'x-frame-options': 'DENY',
-      'content-security-policy': `default-src 'none'; style-src 'unsafe-inline'; frame-src ${GAME}; img-src ${GAME}; frame-ancestors 'none'; base-uri 'none'; form-action 'none'`,
+      'content-security-policy': `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'unsafe-inline'; img-src ${GAME}; frame-ancestors 'none'; base-uri 'none'; form-action 'none'`,
     },
   });
 }

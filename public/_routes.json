@@ -11,7 +11,8 @@
     "/tf/",
     "/tf/api/*",
     "/xn",
-    "/xn/"
+    "/xn/",
+    "/xn/pass"
   ],
   "exclude": []
 }

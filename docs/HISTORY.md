@@ -909,3 +909,14 @@ RangeError 로 화면이 통째로 죽는다 — `virtualPrecision(1e-12)=15` �
 - 요청: PC 에 받아 둔 XNova 엔진 둘 중 더 나은 것을 골라 ox64.app/xn 에서 돌아가게. 사용자 선택 = 이 PC 의 도커 · ox64 로그인한 사람만 · 한국어 · 원작 속도.
 - Pages 는 PHP·MySQL 을 못 돌리므로 /tf 와 같은 길(Worker + Workers VPC + 터널)을 쓰되, 게임은 별도 출처 xn.ox64.app 에 두고 /xn 은 로그인 확인과 전체 화면 틀만 맡는다(§13).
 - 이 레포의 변경: `functions/xn/index.ts`, `public/_routes.json`(`/xn`·`/xn/`), Pages 비밀값 `XN_GATE_SECRET`. 게임 쪽 변경·시험 기록은 게임 폴더에 있다.
+
+## ox64 앱을 눌러도 XNova 가 열리던 것 — XNova 를 별도 앱으로 — 2026-12-23
+
+- 제보: 폰에서 ox64 앱 아이콘을 눌렀는데 XNova(/xn)가 나온다. XNova 도 제 아이콘으로 따로 설치하고 싶다.
+- 원인: `/xn` 이 ox64 앱의 범위(`/`) 안이라 게임이 ox64 앱의 화면으로 열렸고, 안드로이드 크롬은 앱 아이콘을 누르면 이미 떠 있는 화면을 그대로 앞으로 가져온다
+  (크로미움 `HostBrowserLauncherParams`: 아이콘 실행은 `forceNavigation=false`). 크롬에서 `ox64.app/xn` 링크를 눌러도 그 주소를 맡은 ox64 앱으로 넘어간다.
+- 수정: 게임을 `https://xn.ox64.app` 에서 바로 연다(제 manifest·아이콘·입구 화면 = 게임 폴더). 로그인 확인은 그 입구 화면이 새 `functions/xn/pass.ts` 를 불러 한다
+  (xn.ox64.app 에만 CORS). `/xn` 은 틀을 없애고 안내 화면이 됐다(§13). `public/_routes.json` 에 `/xn/pass`.
+- 검증: 이 레포와 게임 Worker 를 로컬 https 로 띄우고 크롬이 실제 주소 이름으로 열게 해서 — 앱 id 가 `https://xn.ox64.app/` 로 ox64 와 다름·설치 오류 0·설치 기회(beforeinstallprompt) 발생,
+  로그인 전 안내 → 로그인하고 돌아오면 저절로 입장, 앱 창(display-mode standalone)에서 `/xn` 은 게임을 부르지 않고 떠나면 `/` 로, 쿠키가 막히면 세 번 만에 멈춤,
+  다른 출처·만료·위조 세션에는 입장표 없음. 안드로이드 기기에서는 확인하지 못했다.
