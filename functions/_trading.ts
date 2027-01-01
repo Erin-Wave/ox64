@@ -47,7 +47,8 @@ import {
   stateHeadStmts,
   parseStateHead,
 } from './_shared';
-import { autoWritesBlocked } from './_budget';
+import { autoWritesBlocked, meterStmt } from './_budget';
+import { type CoinRow, COIN_COLS, coinRows, coinsStale, coinsStmt, freezeCoins, needsFreeze, noteCoin, primeCoins } from './_coins';
 import {
   matchLimitPendingAgainstBook,
   matchMarketOxOrder,
@@ -242,12 +243,83 @@ async function liquidateIfBankrupt(
     // 한쪽으로 영구히 어긋난다(진입 −수량은 기록되는데 청산 +수량이 영영 안 들어옴). 겸사겸사
     // 청산 물량이 체결 테이프/차트에도 찍혀 실제 거래소처럼 "청산이 시장에 나온" 흔적이 남는다.
     // 유저는 수수료를 안 내지만(위 참고) 봇은 낸다 — 봇 잔고는 무한 풀이라 실제로 걷히는 돈이다.
+    // (상폐된 코인은 반영할 시장이 없다 — recordVirtualFill 이 그냥 돌아온다)
     for (const pos of qPos) {
       await reflectVirtualFill(env, pos.symbol, uid, prices[pos.symbol]!, pos.side === 'long' ? 'sell' : 'buy', pos.size);
     }
     any = true;
   }
   return any;
+}
+
+/** 상폐된 코인 → 정산가(§ _coins.ts). 상폐 시각이 지났는데 정산가가 아직이면 여기서 정한다 — 폴링·cron 중 먼저 본 쪽이 한 번만. */
+async function settlePricesOf(env: Env, coins: CoinRow[]): Promise<Record<string, number>> {
+  const due = coins.filter((c) => needsFreeze(c)).map((c) => c.id);
+  const frozen = due.length ? await freezeCoins(env, due) : [];
+  const out: Record<string, number> = {};
+  for (const c of [...coins, ...frozen]) if (c.settle_price != null) out[c.id] = c.settle_price;
+  return out;
+}
+
+/** 상폐된 코인에 걸린 것을 정리한다(2027-01-01) — 포지션은 정산가로 정산하고(증거금 + 손익을 잔고로), 대기 지정가는 증거금을 돌려주며 지우고,
+ * 조건부는 지운다. 수수료도 거래대금도 없다(체결이 아니다). 주문내역엔 kind='delist' 로 남는다.
+ * ⚠ 문장 수가 포지션 수와 무관하게 거의 일정하다(강제청산과 같은 이유 — § liquidateIfBankrupt). 포지션은 **읽은 그대로일 때만** 지운다(가드) —
+ * 다른 평가가 먼저 정산했거나 그 사이 청산됐으면 batch 전체가 되돌려지고 다음 평가가 다시 본다. 환불액은 지워지는 그 순간의 주문 행에서
+ * 읽는다(두 번 돌려주지 않는다). 새 포지션·주문은 생기지 않는다 — 여는 길마다 가드가 있다(§ _coins.ts coinOpenGuardStmt). */
+async function settleDelisted(
+  env: Env,
+  uid: string,
+  positions: PositionRow[],
+  pendings: PendingRow[],
+  conditionals: ConditionalRow[],
+  settle: Record<string, number>,
+): Promise<void> {
+  const qPos = positions.filter((p) => settle[p.symbol] != null);
+  const qPend = pendings.filter((p) => settle[p.symbol] != null);
+  const qCond = conditionals.filter((c) => settle[c.symbol] != null);
+  const syms = [...new Set([...qPos, ...qPend, ...qCond].map((x) => x.symbol))];
+  if (syms.length === 0) return;
+  const now = Date.now();
+  const stmts: D1PreparedStatement[] = [];
+  let back = 0;
+  for (const rows of chunk(qPos, 30)) {
+    stmts.push(
+      env.DB.prepare(
+        `DELETE FROM positions WHERE user_id = ? AND (${rows.map(() => '(id = ? AND size = ? AND margin = ?)').join(' OR ')})`,
+      ).bind(uid, ...rows.flatMap((p) => [p.id, p.size, p.margin])),
+      guardStmt(env, rows.length),
+    );
+  }
+  for (const rows of chunk(qPos, 9)) {
+    const binds: unknown[] = [];
+    for (const p of rows) {
+      const price = settle[p.symbol];
+      const pnl = (price - p.entry_price) * p.size * (p.side === 'long' ? 1 : -1);
+      back += p.margin + pnl;
+      binds.push(crypto.randomUUID(), uid, p.symbol, p.side, price, p.size, p.leverage, 'delist', pnl, now);
+    }
+    stmts.push(
+      env.DB.prepare(
+        `INSERT INTO orders (id, user_id, symbol, side, price, size, leverage, kind, pnl, created_at) VALUES ${rows.map(() => '(?,?,?,?,?,?,?,?,?,?)').join(',')}`,
+      ).bind(...binds),
+    );
+  }
+  const inSyms = `user_id = ? AND symbol IN (${syms.map(() => '?').join(',')})`;
+  stmts.push(
+    // 가상 코인은 전부 USDT 지갑이다(§ _shared isVirtualSymbol)
+    env.DB.prepare(`UPDATE users SET balance = balance + ? + (SELECT COALESCE(SUM(margin), 0) FROM pending_orders WHERE ${inSyms}) WHERE id = ?`).bind(
+      back,
+      uid,
+      ...syms,
+      uid,
+    ),
+    env.DB.prepare(`DELETE FROM pending_orders WHERE ${inSyms}`).bind(uid, ...syms),
+    env.DB.prepare(`DELETE FROM conditional_orders WHERE ${inSyms}`).bind(uid, ...syms),
+    meterStmt(env, 2 + qPos.length * 6 + qPend.length * 4 + qCond.length * 3), // 지운 행·넣은 행과 그 인덱스(§6 과금 단위)
+  );
+  if (await guardedBatch(env, stmts)) {
+    console.log(`[delist] uid=${uid} ${syms.join(',')} 포지션 ${qPos.length} · 대기 ${qPend.length} · 조건부 ${qCond.length} 정산`);
+  }
 }
 
 /** 조건부(스탑) 주문 로드 — 신규 테이블이라 마이그레이션 전이면 아직 없을 수 있어 방어적으로 감싼다
@@ -310,12 +382,14 @@ export async function sweepTriggers(
   let conditionals: ConditionalRow[];
   let balances: Map<string, WalletBalances> | null = null;
   try {
-    const [pos, pend, cond, bal] = await env.DB.batch([
+    const [pos, pend, cond, bal, coins] = await env.DB.batch([
       env.DB.prepare('SELECT * FROM positions'),
       env.DB.prepare('SELECT * FROM pending_orders'),
       env.DB.prepare('SELECT * FROM conditional_orders'),
       env.DB.prepare('SELECT id, balance, krw_balance FROM users WHERE id IN (SELECT user_id FROM positions)'),
+      coinsStmt(env), // 상폐 판정용(§ settleDelisted)
     ]);
+    primeCoins(coins.results as CoinRow[]);
     positions = pos.results as PositionRow[];
     pendings = pend.results as PendingRow[];
     conditionals = cond.results as ConditionalRow[];
@@ -347,8 +421,10 @@ export async function sweepTriggers(
   const symbols = [
     ...new Set([...positions.map((p) => p.symbol), ...pendings.map((p) => p.symbol), ...conditionals.map((c) => c.symbol)]),
   ];
+  // 상폐된 코인(§ _coins.ts)의 시세는 정산가다. (위 batch 가 깨졌으면 목록은 캐시의 것 — 못 본 상폐는 다음 분에)
+  const settle = await settlePricesOf(env, coinRows());
   const stale = symbols.filter((s) => isVirtualSymbol(s) || cachedPrices?.[s] == null);
-  const prices = { ...cachedPrices, ...(await fetchPrices(env, stale, seed)) };
+  const prices = { ...cachedPrices, ...(await fetchPrices(env, stale, { ...seed, ...settle })) };
 
   // ⚠⚠ **한 invocation 에서 훑는 유저 수에 상한**을 둔다(2026-08-14, 무료 플랜). Workers/D1 무료 플랜은
   // **invocation당 D1 쿼리 50개**가 한도이고, 넘으면 그 요청이 통째로 실패한다(= 그 분의 청산·체결이
@@ -370,7 +446,9 @@ export async function sweepTriggers(
     // runTriggers 가 할 수 있는 일이 없다(강제청산 판정용 잔고 조회 1회만 하고 끝난다). 가장 흔한 유저(포지션만 들고
     // 있는 사람)가 여기 해당해 유저마다 나가던 D1 왕복이 사라진다. 파산 후보이거나 걸어둔 게 있으면 예전과 똑같이
     // 평가하고, **강제청산 여부는 runTriggers 가 잔고를 새로 읽어 다시 판정**한다(§ liquidateIfBankrupt).
-    const armed = w.pendings.length > 0 || w.conditionals.length > 0 || w.positions.some((p) => p.stop_loss != null || p.take_profit != null);
+    // (상폐된 코인을 들고 있으면 정산할 게 있다 — 대기·조건부가 걸린 유저는 어차피 늘 평가한다)
+    const armed =
+      w.pendings.length > 0 || w.conditionals.length > 0 || w.positions.some((p) => p.stop_loss != null || p.take_profit != null || settle[p.symbol] != null);
     if (!armed && balances) {
       const bal = balances.get(uid);
       if (!bal || bankruptWallets(bal, w.positions, prices, w.pendings).length === 0) continue;
@@ -379,7 +457,7 @@ export async function sweepTriggers(
     if (!spend(budget, CRON_USER_BASE_Q)) break;
     // 한 유저가 터져도 나머지는 계속 평가한다(다음 라운드/다음 cron 에서 재시도).
     try {
-      if (await runTriggers(env, uid, w.pendings, w.positions, w.conditionals, prices, ranges, budget)) liquidated++;
+      if (await runTriggers(env, uid, w.pendings, w.positions, w.conditionals, prices, settle, ranges, budget)) liquidated++;
     } catch (e) {
       console.error(`[sweepTriggers] uid=${uid}`, e);
     }
@@ -710,27 +788,31 @@ export interface ScanRows {
   balances: WalletBalances | null | undefined;
   /** 이 유저가 걸린 가상 코인들의 기준가(§ scanTriggers) */
   refSeed: Record<string, number>;
+  /** 같은 코인들의 상장·상폐 칸(§ _coins.ts) */
+  coins: CoinRow[];
 }
-/** scanTriggers 의 목록 읽기 넷 — 대기 주문 · 포지션 · 조건부 · 걸린 가상 코인 기준가(순서 = parseScanLists). 잔고는 호출자가 붙인다. */
+/** scanTriggers 의 목록 읽기 넷 — 대기 주문 · 포지션 · 조건부 · 걸린 가상 코인(기준가 + 상장·상폐 칸)(순서 = parseScanLists). 잔고는 호출자가 붙인다. */
 function scanListStmts(env: Env, uid: string, want?: string): D1PreparedStatement[] {
   return [
     env.DB.prepare('SELECT * FROM pending_orders WHERE user_id = ?').bind(uid),
     env.DB.prepare('SELECT * FROM positions WHERE user_id = ?').bind(uid),
     env.DB.prepare('SELECT * FROM conditional_orders WHERE user_id = ?').bind(uid),
     env.DB.prepare(
-      'SELECT id, ref_price FROM spot_bot_state WHERE id IN (SELECT symbol FROM positions WHERE user_id = ? UNION SELECT symbol FROM pending_orders WHERE user_id = ? UNION SELECT symbol FROM conditional_orders WHERE user_id = ? UNION SELECT ?)',
+      `SELECT ${COIN_COLS}, ref_price FROM spot_bot_state WHERE id IN (SELECT symbol FROM positions WHERE user_id = ? UNION SELECT symbol FROM pending_orders WHERE user_id = ? UNION SELECT symbol FROM conditional_orders WHERE user_id = ? UNION SELECT ?)`,
     ).bind(uid, uid, uid, want ?? ''),
   ];
 }
 function parseScanLists(r: D1Result[], balances: WalletBalances | null): ScanRows {
   const refSeed: Record<string, number> = {};
-  for (const x of r[3].results as { id: string; ref_price: number }[]) if (x.ref_price > 0) refSeed[x.id] = x.ref_price;
+  const coins = r[3].results as (CoinRow & { ref_price: number })[];
+  for (const x of coins) if (x.ref_price > 0) refSeed[x.id] = x.ref_price;
   return {
     pendings: r[0].results as PendingRow[],
     positions: r[1].results as PositionRow[],
     conditionals: r[2].results as ConditionalRow[],
     balances,
     refSeed,
+    coins,
   };
 }
 
@@ -789,9 +871,15 @@ export async function scanTriggers(
   if (opts.pre) rows = opts.pre;
   else {
     try {
-      const head = [...scanListStmts(env, uid, want), env.DB.prepare('SELECT balance, krw_balance FROM users WHERE id = ?').bind(uid)];
+      const wantCoins = coinsStale(); // 응답에 싣는 코인 목록(§ _coins.ts)도 낡았으면 여기 얹는다
+      const head = [
+        ...scanListStmts(env, uid, want),
+        env.DB.prepare('SELECT balance, krw_balance FROM users WHERE id = ?').bind(uid),
+        ...(wantCoins ? [coinsStmt(env)] : []),
+      ];
       const r = await env.DB.batch([...head, ...(opts.extra ?? [])]);
       rows = parseScanLists(r, (r[4].results[0] as WalletBalances | undefined) ?? null);
+      if (wantCoins) primeCoins(r[5].results as CoinRow[]);
       if (opts.extra?.length) extra = r.slice(head.length);
     } catch {
       rows = {
@@ -800,10 +888,12 @@ export async function scanTriggers(
         conditionals: await loadConditionals(env, uid),
         balances: undefined, // 못 읽음 — 강제청산 판정이 직접 읽는다
         refSeed: {},
+        coins: coinRows(),
       };
     }
   }
-  const { pendings, positions, conditionals, balances, refSeed } = rows;
+  const { pendings, positions, conditionals, balances, refSeed, coins } = rows;
+  for (const c of coins) noteCoin(c);
   const fresh = { positions, pendings, conditionals };
   if (pendings.length === 0 && positions.length === 0 && conditionals.length === 0) {
     return { prices: { ...refSeed, ...seed }, fresh, extra };
@@ -812,11 +902,13 @@ export async function scanTriggers(
   const symbols = [
     ...new Set([...pendings.map((p) => p.symbol), ...positions.map((p) => p.symbol), ...conditionals.map((c) => c.symbol)]),
   ];
+  const settle = await settlePricesOf(env, coins); // 상폐된 코인 → 정산가(보통 비어 있다)
   // 호출자가 준 시세(seed — 통합 폴링의 방금 커밋한 기준가)가 batch 로 읽은 기준가보다 우선한다(더 새 값이다)
-  const prices = await fetchPrices(env, symbols, { ...refSeed, ...seed });
-  const liquidated = await runTriggers(env, uid, pendings, positions, conditionals, prices, undefined, budget, balances, opts.books);
+  const prices = await fetchPrices(env, symbols, { ...refSeed, ...seed, ...settle });
+  const liquidated = await runTriggers(env, uid, pendings, positions, conditionals, prices, settle, undefined, budget, balances, opts.books);
   const canWrite =
     liquidated ||
+    Object.keys(settle).length > 0 ||
     pendings.length > 0 ||
     conditionals.length > 0 ||
     positions.some((p) => p.stop_loss != null || p.take_profit != null);
@@ -826,7 +918,7 @@ export async function scanTriggers(
   return { prices, fresh: canWrite ? null : fresh, extra: canWrite || waited ? null : extra };
 }
 
-/** 트리거 평가 본체 — 한 유저의 데이터·시세를 이미 손에 쥔 상태에서 강제청산 → 지정가 → SL/TP →
+/** 트리거 평가 본체 — 한 유저의 데이터·시세를 이미 손에 쥔 상태에서 강제청산 → 상폐 정산 → 지정가 → SL/TP →
  * 조건부 순으로 평가한다. 접속 폴링(checkTriggers)과 cron sweep(sweepTriggers)이 **이 함수를 공유**해서
  * "접속 중에만 되는 기능"이 갈라지지 않게 한다. 반환값 = 강제청산이 실행됐는지. */
 async function runTriggers(
@@ -836,6 +928,7 @@ async function runTriggers(
   positions: PositionRow[],
   conditionals: ConditionalRow[],
   prices: Record<string, number>,
+  settle: Record<string, number>, // 상폐된 코인 → 정산가(§ settlePricesOf)
   ranges?: PriceRanges,
   budget: FillBudget = { q: POLL_FILL_Q },
   balances?: WalletBalances | null, // 같은 요청이 방금 읽은 잔고(§ scanTriggers) — 강제청산 판정이 다시 안 읽는다
@@ -854,6 +947,16 @@ async function runTriggers(
   // ⚠ 강제청산만은 현재가로 본다 — 순간적으로 스쳐간 저가로 계좌를 파산시키면 되돌릴 방법이 없다
   // (스탑 체결은 유저가 예약한 것이지만 강제청산은 아니다). 보수적인 쪽을 택한다.
   if (await liquidateIfBankrupt(env, uid, positions, pendings, prices, balances)) return true; // 방금 지운 대상으로 아래 로직 더 돌릴 필요 없음
+
+  // ── 상폐된 코인 정산 ── 강제청산 판정 뒤에(정산가로 봐도 파산이면 그쪽이 먼저다 — 손실만 실현돼 잔고가 음수로 남지 않게). 그 코인들은
+  // 시장이 없으므로 아래 체결 평가에서 뺀다(정산이 경합에서 졌어도 다음 평가가 다시 한다).
+  if (Object.keys(settle).length > 0) {
+    await settleDelisted(env, uid, positions, pendings, conditionals, settle);
+    const open = (x: { symbol: string }) => settle[x.symbol] == null;
+    positions = positions.filter(open);
+    pendings = pendings.filter(open);
+    conditionals = conditionals.filter(open);
+  }
 
   // ── 지정가 체결 ── long: 저가<=limit(싸게 매수), short: 고가>=limit(비싸게 매도)
   // ⚠ OX 는 **지금 호가창과 크로스하는 주문만** 매칭을 시도한다(2026-10-01). 매칭 함수는 주문·포지션·요율·사다리를

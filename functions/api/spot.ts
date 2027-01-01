@@ -15,7 +15,6 @@ import {
   feeRateOf,
   feeAccrualStmts,
   isVirtualSymbol,
-  isListed,
   vipOf,
   sizeEps,
   roundVirtual,
@@ -35,9 +34,23 @@ import {
   orderRowStmt,
 } from '../_shared';
 import { autoWritesBlocked, meterStmt, meterReadStmt, meterStale, primeMeter } from '../_budget';
+import {
+  type CoinRow,
+  COIN_COLS,
+  coinOf,
+  coinRows,
+  coinsStale,
+  coinsStmt,
+  ensureCoins,
+  freezeCoins,
+  isOpenCoin,
+  needsFreeze,
+  noteCoin,
+  primeCoins,
+} from '../_coins';
 
 /**
- * 가상 코인(OX/USDT · EW/USDT) — 외부 시세가 없어 이 파일의 봇이 체결가를 만든다. 그 외에는 실제 38종과
+ * 가상 코인(OX/USDT 등) — 외부 시세가 없어 이 파일의 봇이 체결가를 만든다. 그 외에는 실제 38종과
  * 완전히 동일하게 `order.ts` 를 통해 레버리지 롱/숏으로 거래된다(functions/_shared.ts fetchPrice 참고).
  * 이 파일은 유저 액션이 아니라 두 가지만 담당한다:
  *   - GET /api/spot?pair=..            — 호가창/체결내역 "표시용" 데이터(로그인만 확인, 유저별 데이터 없음)
@@ -45,8 +58,8 @@ import { autoWritesBlocked, meterStmt, meterReadStmt, meterStale, primeMeter } f
  *   - runMarketMaker()                 — 봇 유저 2명이 합성 시세·호가·체결 테이프를 만드는 엔진(cron/ 이 주기 호출).
  *
  * ⚠ **페어는 전부 인자로 흐른다**(2026-07-31, 예전엔 `const PAIR='OXUSDT'` 모듈 상수였다). 봇 상태·호가
- * 사다리·캔들·체결 테이프는 전부 pair 로 키가 잡혀 있으므로, 새 가상 코인을 늘릴 때 필요한 건 아래
- * `VIRTUAL_PAIRS` 에 심볼을 넣고 `spot_bot_state` 에 시작가 행을 하나 만드는 것뿐이다. 새 코드를 쓸 땐
+ * 사다리·캔들·체결 테이프는 전부 pair 로 키가 잡혀 있다. 코인 목록은 `spot_bot_state` 의 행 자체이고(§ _coins.ts,
+ * 2027-01-01) 운영자가 화면에서 늘리고 줄인다 — **행이 없으면 그 코인은 없는 것**이다. 새 코드를 쓸 땐
  * 절대 심볼을 하드코딩하지 말 것 — 그 순간 그 경로만 OX 전용이 되어 조용히 갈라진다.
  */
 const EPS = 1e-9; // 부동소수점 잔여수량 판정 오차
@@ -71,12 +84,13 @@ export function onRequestGet({ request, env }: Ctx): Promise<Response> {
     const url = new URL(request.url);
     // 심볼 선택기의 가상 코인 현재가·24h 변동 — **전 코인 한 요청**(2026-11-20, § loadVirtualStats). 봇은 굴리지 않는다.
     if (url.searchParams.get('stats')) return json({ stats: await loadVirtualStats(env) });
-    // ⚠ 페어는 반드시 화이트리스트로 검증한다 — 검증 없이 쓰면 임의 문자열로 spot_bot_state/spot_trades 에
-    // 유령 페어를 만들 수 있다. 파라미터가 없으면 기본값(첫 가상 코인)으로 떨어져 구버전 클라와도 호환된다.
-    const reqPair = url.searchParams.get('pair') || VIRTUAL_PAIRS[0];
-    if (!VIRTUAL_PAIRS.includes(reqPair)) return bad('알 수 없는 페어');
-    // 상장 전(§ _shared VIRTUAL_LISTINGS)엔 시장이 없다 — 봇도 D1 도 건드리지 않고 빈 값만(심볼 선택기가 열려 있어도 비용 0).
-    if (!isListed(reqPair)) {
+    const reqPair = url.searchParams.get('pair') ?? '';
+    if (!isVirtualSymbol(reqPair)) return bad('알 수 없는 페어');
+    await ensureCoins(env, reqPair);
+    const coin = coinOf(reqPair);
+    if (!coin) return bad('알 수 없는 페어');
+    // 상장 전·상폐된 코인(§ _coins.ts)엔 시장이 없다 — 봇을 굴리지 않고 빈 값만.
+    if (!isOpenCoin(coin)) {
       return json(url.searchParams.get('candles') ? { candles: [], more: false } : { book: { bids: [], asks: [] }, trades: [] });
     }
 
@@ -580,13 +594,15 @@ function fillEmptyBars(candles: SpotCandleOut[], sec: number, limit: number, now
   return out;
 }
 
-/** 심볼 선택기용 — **상장된 전 가상 코인**의 현재가(마지막 체결가)와 24시간 변동(2026-11-20).
+/** 심볼 선택기용 — **거래 중인 전 가상 코인**의 현재가(마지막 체결가)와 24시간 변동(2026-11-20).
  * 예전엔 선택기가 코인마다 `?candles=1&interval=1h&limit=24` 를 따로 불러서, 열어 둔 동안 **5초마다 코인 수만큼** 요청이 나갔다(10종이면
  * 초당 2요청 — 무료 요청 한도 10만/일을 코인 수에 비례해 먹는다). 지금은 한 요청 = D1 batch 한 번이고 코인마다 행 3개만 읽는다(상태 행 1 +
  * 24시간 창의 가장 오래된·가장 새 1시간봉 1개씩 — 예전엔 코인마다 ~24행). 값은 예전 식과 같다: 가격 = 가장 늦게 찍힌 종가(봇의 진행 중
  * 봉 ↔ 유저 체결이 쓴 이번 시간 행 중 늦은 쪽), 기준 = 24시간 창에서 가장 이른 시가. 봇은 굴리지 않는다(조회일 뿐). */
 export async function loadVirtualStats(env: Env): Promise<Record<string, { price: number; changePct: number }>> {
-  const pairs = VIRTUAL_PAIRS.filter((p) => isListed(p));
+  await ensureCoins(env);
+  const now = Date.now();
+  const pairs = coinRows().filter((c) => isOpenCoin(c, now)).map((c) => c.id);
   if (pairs.length === 0) return {};
   const HOUR = 3_600_000;
   const from = (Math.floor(Date.now() / HOUR) - 23) * HOUR; // 지금 시간 포함 24개 1시간봉 창
@@ -938,11 +954,11 @@ function makerLevels(book: BotBook, makerSide: 'buy' | 'sell', limitPrice: numbe
   return sorted.filter((l) => (makerSide === 'sell' ? l.price <= limitPrice : l.price >= limitPrice));
 }
 
-const BOOK_COLS = 'book_json, book_version, tape_json';
-interface BookRow {
+// 체결 경로가 읽는 사다리 — 상장·상폐 칸도 같이 읽어 **그 행으로** 열려 있는지 정한다(§ _coins.ts isOpenCoin)
+const BOOK_COLS = 'book_json, book_version, list_at, delist_at, settle_price';
+interface BookRow extends Pick<CoinRow, 'list_at' | 'delist_at' | 'settle_price'> {
   book_json: string | null;
   book_version: number;
-  tape_json: string | null;
 }
 
 /** 소비한 사다리를 되쓴다. ⚠ `book_version` 가드 — 그 사이 재호가가 새 사다리를 깔았으면 0행이 되어
@@ -1234,7 +1250,7 @@ export async function loadSpotMarket(env: Env, uid: string, pair: string, ctx?: 
   const [stateRow, pendingRows] = await Promise.all([
     ctx?.book && ctx.tape
       ? Promise.resolve(null)
-      : env.DB.prepare(`SELECT ${BOOK_COLS} FROM spot_bot_state WHERE id = ?`).bind(pair).first<BookRow>(),
+      : env.DB.prepare('SELECT book_json, tape_json FROM spot_bot_state WHERE id = ?').bind(pair).first<{ book_json: string | null; tape_json: string | null }>(),
     ctx?.pendings
       ? Promise.resolve(null)
       : env.DB
@@ -1439,18 +1455,8 @@ function burstTicks(lastRun: number, budget: number): number {
   return Date.now() - lastRun < POLL_ACTIVE_MS ? Math.min(budget, BURST_MIN_TICKS) : budget;
 }
 
-// ⚠ 봇이 시장을 만드는 가상 페어 목록 — **여기가 유일한 진실원본**이다. 새 가상 코인을 추가하려면
-// (1) 이 배열에 심볼을 넣고 (2) `src/symbols.ts VIRTUAL_SYMBOLS` 에도 같은 심볼을 넣고 (3) D1 에
-// `spot_bot_state` 시작가 행을 하나 만들면 끝이다(§5 마이그레이션). 봇 상태·사다리·캔들·체결·재고가
-// 전부 pair 로 키가 잡혀 있어 그 외에 손댈 곳이 없다.
-// ⚠ 코인 하나가 **아무도 안 볼 때** 드는 D1 쓰기는 하루 ~1,600행(무료 한도의 1.6% — 분마다 상태 행 1, 2026-11-20 전엔
-// 4,800행)이고, cron 의 봇 요청에서 D1 호출 1번(커밋 batch)이다. 안전선은 **14종**(2027-01-01 실측 — 가장 바빴던 날이 되풀이돼도
-// 계량기의 새 진입 차단선 아래, docs/VIRTUAL_COIN.md "코인을 늘릴 때").
-export const VIRTUAL_PAIRS: readonly string[] = ['OXUSDT', 'EWUSDT', 'GNUSDT', 'GOUSDT', 'CUBEUSDT', 'LOLUSDT'];
-
 // ⚠ `spot_trades` 보존 기간 — 2026-10-17 부터 아무도 이 테이블에 쓰지 않는다(유저 체결도 테이프로, § userTapeStmt).
-// 남은 옛 행을 치우는 DELETE 만 봇 커밋에 가끔 얹혀 있고, 다 지워진 뒤엔 지울 게 없어 비용 0 이다. 읽는 곳은 기준가 폴백
-// 1건(상태 행이 없을 때)뿐이다.
+// 남은 옛 행을 치우는 DELETE 만 봇 커밋에 가끔 얹혀 있고, 다 지워진 뒤엔 지울 게 없어 비용 0 이다. 읽는 곳도 없다.
 const TRADE_RETENTION_MS = 6 * 3600 * 1000;
 // 프루닝을 매 틱 넣으면 배치 문장만 늘어난다(지워지는 총량은 어차피 같다) — 가끔만 넣어 잘라낸다.
 const TRADE_PRUNE_CHANCE = 0.05; // ≈20틱마다 1회
@@ -1676,19 +1682,28 @@ const FAT_TAIL_BUZZ = 0.1; // 팻테일 틱(평소의 2~4배 움직임)
 const BUZZ_SAT = 0.5;
 
 /** 유저 체결이 관심도를 얼마나 끌어올리나(배수). 봇 평균 체결의 몇 배짜리 주문인가의 √ 에 비례한다 —
- * 5천 개짜리는 ×1.2, 10만 개는 ×2, 100만 개는 ×4. 호출부는 이미 도는 기준가 upsert 에 `INTEREST_BUMP_SQL`
- * 을 붙여 이 값을 곱한다(**문장·행 증가 0** — 같은 행 UPDATE 에 컬럼 하나가 붙을 뿐이다). */
+ * 5천 개짜리는 ×1.2, 10만 개는 ×2, 100만 개는 ×4. 기준가를 옮기는 문장(§ USER_IMPACT_SQL)이
+ * 이 값을 곱한다(**문장·행 증가 0** — 같은 행 UPDATE 에 컬럼 하나가 붙을 뿐이다). */
 const INTEREST_TRADE_GAIN = 0.14;
 function interestBumpOf(size: number): number {
   return 1 + INTEREST_TRADE_GAIN * Math.sqrt(Math.max(0, size) / BOT_TRADE_MEAN);
 }
-const INTEREST_BUMP_SQL = `interest = MIN(${INTEREST_MAX}, MAX(spot_bot_state.interest, ${INTEREST_MIN}) * ?)`;
-/** 유저 체결이 체결 가능한 가격(ref_price)을 옮길 때 **공정가(fair)도 같은 비율로** 옮긴다(2026-10-28, § toBotState). 시장충격은
- * 공정가에도 남아야 하고(안 그러면 다음 봇 틱이 충격을 지운다), 벽이 가두는 동안 벌어진 공정가와의 차이는 보존돼야 한다(안 그러면
- * 작은 시장가 한 번으로 그 차이를 지워 벽 체결의 역선택을 피할 수 있다). 기준가 upsert 에 붙는 같은 문장의 컬럼 하나 — 행·문장 증가 0.
- * ⚠ SQLite 의 SET 우변은 전부 **갱신 전** 값으로 계산된다 — 여기 `spot_bot_state.ref_price` 는 옛 기준가다. */
-const FAIR_FOLLOW_SQL =
-  'fair = CASE WHEN spot_bot_state.fair > 0 AND spot_bot_state.ref_price > 0 THEN spot_bot_state.fair * excluded.ref_price / spot_bot_state.ref_price ELSE excluded.ref_price END';
+/** 유저 체결이 시장에 남기는 것 — 기준가(ref_price)·공정가(fair)·적정가(anchor)·관심도를 **한 문장(행 1)** 으로. 모든 유저 체결이 이걸 쓴다.
+ * · 공정가도 기준가와 **같은 비율로** 옮긴다(2026-10-28, § toBotState). 시장충격은 공정가에도 남아야 하고(안 그러면 다음 봇 틱이 충격을
+ *   지운다), 벽이 가두는 동안 벌어진 공정가와의 차이는 보존돼야 한다(안 그러면 작은 시장가 한 번으로 그 차이를 지워 벽 체결의 역선택을
+ *   피할 수 있다). ⚠ SQLite 의 SET 우변은 전부 **갱신 전** 값으로 계산된다 — fair 식의 `ref_price` 는 옛 기준가다.
+ * · ⚠⚠ **상폐가 예약된 코인은 가격 셋을 그대로 둔다**(2027-01-01, § _coins.ts) — 정산 시각이 공개돼 있어서, 그 직전에 크게 사서 정산가를
+ *   끌어올린 뒤 정산으로 전량을 충격 없이 빠져나오는 길을 막는다. 체결 자체(호가 소비·테이프·캔들)는 평소와 같고 가격은 봇만 움직인다.
+ * · UPSERT 가 아니라 UPDATE 다 — 행이 없으면 지워진 코인이다(되살리면 상폐한 코인이 다시 상장된다).
+ * `anchor` null = 그대로 둔다(지정가·강제청산 체결). */
+const USER_IMPACT_SQL = `UPDATE spot_bot_state SET
+    ref_price = CASE WHEN delist_at IS NULL THEN ?1 ELSE ref_price END,
+    fair = CASE WHEN delist_at IS NOT NULL THEN fair WHEN fair > 0 AND ref_price > 0 THEN fair * ?1 / ref_price ELSE ?1 END,
+    anchor = CASE WHEN delist_at IS NULL THEN COALESCE(?2, anchor) ELSE anchor END,
+    interest = MIN(${INTEREST_MAX}, MAX(interest, ${INTEREST_MIN}) * ?3)
+  WHERE id = ?4`;
+const userImpactStmt = (env: Env, pair: string, price: number, anchor: number | null, size: number): D1PreparedStatement =>
+  env.DB.prepare(USER_IMPACT_SQL).bind(price, anchor, interestBumpOf(size), pair);
 
 // ── 진폭(MOVE_SCALE) ─────────────────────────────────────────────────────────
 // ⚠⚠ 예전 모델은 business time 1단위당 움직임 자체가 너무 컸다 — 틱 표준편차 0.27%, 1분봉 2.9%, 7일 범위가
@@ -2913,7 +2928,9 @@ const BOT_STATE_COLS =
   'last_run, ref_price, drift, vol, sentiment, anchor, regime, regime_ticks, peak, trough, book_json, book_version, tape_json, live_json, pack_json, pend_notional, pend_rows, pend_ticks, interest, hype, fair';
 const REGIMES: readonly Regime[] = ['calm', 'rally', 'euphoria', 'pullback', 'panic', 'capitulation'];
 
-interface BotStateRow {
+/** 봇이 읽는 한 행 = 상장·상폐 칸(§ _coins.ts) + 봇 상태. */
+const BOT_ROW_SQL = `SELECT ${COIN_COLS}, ${BOT_STATE_COLS} FROM spot_bot_state`;
+interface BotStateRow extends CoinRow {
   last_run: number;
   ref_price: number;
   drift: number;
@@ -2937,36 +2954,28 @@ interface BotStateRow {
   fair: number;             // 반올림 전 공정가(§ BotState.ref, 0=미초기화)
 }
 
-function toBotState(row: BotStateRow | null, ref: number): BotState {
+function toBotState(row: BotStateRow): BotState {
   // ⚠⚠ 공정가(fair)는 ref_price(체결 가능한 가격)와 **달라도 된다**(2026-10-28) — 유저 벽이 체결 가격을 가두는 동안 공정가는 벽
   // 너머로 흐른다(§ simulateTick 벽 문단). 예전엔 "ref_price 가 fair 의 반올림일 때만" 이어 썼는데(유저 체결이 ref_price 만 바꿨기
   // 때문), 그 검사가 있으면 벽에 가둔 틱마다 공정가가 벽 가격으로 되돌아가 반사벽이 그대로 남는다. 그래서 유저 체결이 ref_price 를
-  // 옮길 때 **fair 도 같은 비율로** 옮기게 했다(§ FAIR_FOLLOW_SQL) — 시장충격은 둘 다에 남고, 벽 너머의 차이는 보존된다.
+  // 옮길 때 **fair 도 같은 비율로** 옮기게 했다(§ USER_IMPACT_SQL) — 시장충격은 둘 다에 남고, 벽 너머의 차이는 보존된다.
   // 둘이 두 배 넘게 어긋나는 건 어떤 경로로도 나올 수 없는 값이라(옛 행·버그) 그때만 ref_price 에서 다시 시작한다.
-  const fair = row?.fair ?? 0;
+  const ref = row.ref_price;
+  const fair = row.fair ?? 0;
   const start = fair > 0 && fair < ref * 2 && fair > ref / 2 ? fair : ref;
   return {
     ref: start,
-    drift: row?.drift ?? 0,
-    vol: row && row.vol > 0 ? row.vol : 1,
-    sentiment: row?.sentiment ?? 0,
-    anchor: row?.anchor ?? 0,
-    regime: REGIMES.includes(row?.regime as Regime) ? (row!.regime as Regime) : 'calm',
-    regimeTicks: row?.regime_ticks ?? 0,
-    peak: row?.peak ?? 0,
-    trough: row?.trough ?? 0,
-    interest: row?.interest ?? 0,
-    hype: row?.hype ?? 0,
+    drift: row.drift ?? 0,
+    vol: row.vol > 0 ? row.vol : 1,
+    sentiment: row.sentiment ?? 0,
+    anchor: row.anchor ?? 0,
+    regime: REGIMES.includes(row.regime as Regime) ? (row.regime as Regime) : 'calm',
+    regimeTicks: row.regime_ticks ?? 0,
+    peak: row.peak ?? 0,
+    trough: row.trough ?? 0,
+    interest: row.interest ?? 0,
+    hype: row.hype ?? 0,
   };
-}
-
-/** 기준가 확보 — 상태 행이 없거나 0 이면 마지막 체결가로, 그것도 없으면 1 로 시작. */
-async function resolveRef(env: Env, pair: string, row: BotStateRow | null): Promise<number> {
-  if (row?.ref_price) return row.ref_price;
-  const lastTrade = await env.DB.prepare('SELECT price FROM spot_trades WHERE pair = ? ORDER BY created_at DESC LIMIT 1')
-    .bind(pair)
-    .first<{ price: number }>();
-  return lastTrade?.price ?? 1;
 }
 
 /** 봇 정산 주기 — 봇 수수료 카운터·예산 계량기를 **모았다가 한 번에** 넘긴다(§ pend_* 컬럼).
@@ -3013,30 +3022,22 @@ const ROWS_PER_BOT_ACCRUAL = 4; // 정산 시 usage_meter 1 + 봇 2명 카운터
 async function runBotTicks(
   env: Env,
   pair: string,
-  row: BotStateRow | null,
-  ref0: number,
+  row: BotStateRow, // ⚠ 거래 중인 코인의 행만(§ _coins.ts isOpenCoin) — 호출자가 확인한다. 행이 없는 코인은 없다(여기서 만들지 않는다)
   ticks: number,
   wantCtx = true,
   preloaded?: PendingLite[], // 호출자가 이미 읽은 이 페어의 대기 주문(§ runMarketMakerBursts·runMarketMakerWith) — 있으면 다시 안 읽는다
 ): Promise<BotTicksOut> {
   if (ticks <= 0) return { path: [], ctx: unknownCtx(), committed: false, tablesFresh: false, touched: false };
-  // ⚠ 상태 행이 아직 없으면 먼저 만든다 — 아래 커밋은 `last_run` 가드가 붙은 UPDATE 라 행이 없으면
-  // 0행이 되어 봇이 영원히 시작하지 못한다(가상 코인을 새로 개설한 직후가 정확히 그 상태다).
-  if (!row) {
-    await env.DB.prepare('INSERT OR IGNORE INTO spot_bot_state (id, last_run, ref_price) VALUES (?, ?, ?)')
-      .bind(pair, 0, ref0)
-      .run();
-  }
   // 이 실행이 "선점"한 시점 = 우리가 읽은 상태 행. 커밋이 이 값을 가드로 써서, 그 사이 다른 요청이
   // 커밋했으면(값이 바뀌었으면) 이번 틱을 조용히 버린다(§ 커밋 = 선점).
   // ⚠⚠ last_run 만이 아니라 **기준가·사다리 버전까지** 본다(2026-10-01). 유저 체결은 last_run 을 안 건드리고 ref_price·
   // anchor·사다리(book_version+1)만 바꾸므로, last_run 가드만으로는 "체결 전에 읽어 계산한 봇 틱"이 그 체결 뒤에 커밋돼
   // 유저가 옮긴 가격과 먹은 호가를 옛 값으로 되돌렸다 — 방금 산 물량이 호가창에 되살아나고 시장충격이 지워진다(감사).
   const guard: BotCommitGuard = {
-    lastRun: row?.last_run ?? 0,
-    ref: row ? row.ref_price : ref0,
-    version: row?.book_version ?? 0,
-    tapeLen: row?.tape_json?.length ?? 0, // ⚠ 테이프는 ASCII(숫자·괄호·쉼표)라 JS length = SQLite length()
+    lastRun: row.last_run,
+    ref: row.ref_price,
+    version: row.book_version,
+    tapeLen: row.tape_json?.length ?? 0, // ⚠ 테이프는 ASCII(숫자·괄호·쉼표)라 JS length = SQLite length()
   };
   // ⚠ 이 한 번의 조회가 **셋을 먹여 살린다**(2026-08-26): 벽 판정 · 아래 sweep · 호출자의 호가창 표시.
   // 예전엔 셋이 각자 `pending_orders WHERE symbol=?` 를 읽어 `?tick=` 요청 하나가 같은 테이블을 세 번
@@ -3053,15 +3054,15 @@ async function runBotTicks(
     ).results;
   const wallRows = wallsOf(pendings);
 
-  let state = toBotState(row, ref0);
+  let state = toBotState(row);
   // 이 실행이 새로 찍은 체결만 모은다 — 기존 테이프는 풀지 않고 커밋 때 문자열 끝에 붙인다(§ appendTape).
   const fresh: TapeTrade[] = [];
-  const live = parseLive(row?.live_json);
+  const live = parseLive(row.live_json);
   // ⚠ 이전 사다리를 읽어 첫 틱에 물려준다(2026-09-08) — 봇 호가는 매 틱 새로 태어나는 게 아니라
   // **살아남은 주문 위에 새 호가가 얹히기** 때문이다(§ simulateTick keepResting). 이 값에는 그 사이
   // 유저 체결이 파먹은 자리(bookWriteStmt)가 반영돼 있어서, 시장충격이 호가창에 그대로 남는다.
   // 추가 읽기는 없다 — `book_json` 은 어차피 이 행에서 같이 읽어온 컬럼이다(§ BOT_STATE_COLS).
-  let carried: BotBook = parseBook(row?.book_json);
+  let carried: BotBook = parseBook(row.book_json);
   let book: BotBook | null = null;
   let debt: LadderDebt | null = null; // 사다리를 건너뛴 중간 틱들의 몫(§ LadderDebt) — 마지막 틱이 갚는다
   let px = state.ref; // 마지막 틱 뒤의 체결 가능한 가격(벽 안) — D1 ref_price 로 커밋한다(§ TickResult.px)
@@ -3075,7 +3076,7 @@ async function runBotTicks(
   // (prod 실측 700건 중 14건 — 목록 순서가 어긋나고 클라의 새 체결 식별(dripTrades)이 몇 건을 놓친다).
   // 마지막 체결 시각에서 이어 붙이면 전역 단조가 보장된다. ⚠ 미래로 폭주하지 않게 상한을 둔다 —
   // 어떤 이유로든 먼 미래 시각이 한 번 들어오면 그 뒤 모든 틱이 거기에 묶여버린다.
-  let prevTs = Math.min(tapeTail(row?.tape_json, 1)[0]?.createdAt ?? 0, Date.now() + TS_SEED_MAX_AHEAD_MS);
+  let prevTs = Math.min(tapeTail(row.tape_json, 1)[0]?.createdAt ?? 0, Date.now() + TS_SEED_MAX_AHEAD_MS);
   let lastTs = Date.now();
   // ⚠⚠ 이 실행이 따라잡을 **벽시계 시간**(2026-09-23, § 관심도). 틱 하나가 덮는 초 = 경과 ÷ 틱 수 — 폴링은
   // ~1초 1틱, cron 은 ~60초를 12틱(5초씩)으로. 틱 시각(ts)은 여전히 10ms 간격으로 앞당겨 찍지만(과거로
@@ -3119,7 +3120,7 @@ async function runBotTicks(
       flushed++;
     }
   }
-  const pack = advancePack(row?.pack_json, closedMinutes, live[PACK_SRC]?.b ?? lastTs);
+  const pack = advancePack(row.pack_json, closedMinutes, live[PACK_SRC]?.b ?? lastTs);
   for (const g of pack.flush) stmts.push(packFlushStmt(env, pair, g.bucket, g.bars, guard));
   flushed += pack.flush.length;
   if (pack.flush.length) {
@@ -3135,9 +3136,9 @@ async function runBotTicks(
     flushed += 2; // 계량 어림(묶음 행 1 = 쓰기 2)
   }
 
-  let pendNotional = (row?.pend_notional ?? 0) + notional;
-  let pendRows = (row?.pend_rows ?? 0) + ROWS_PER_BOT_COMMIT + flushed * ROWS_PER_CANDLE_FLUSH;
-  let pendTicks = (row?.pend_ticks ?? 0) + ticks;
+  let pendNotional = (row.pend_notional ?? 0) + notional;
+  let pendRows = (row.pend_rows ?? 0) + ROWS_PER_BOT_COMMIT + flushed * ROWS_PER_CANDLE_FLUSH;
+  let pendTicks = (row.pend_ticks ?? 0) + ticks;
   if (pendTicks >= BOT_ACCRUAL_TICKS || pendRows >= BOT_ACCRUAL_ROWS) {
     pendRows += ROWS_PER_BOT_ACCRUAL;
     stmts.push(meterStmt(env, pendRows));
@@ -3180,7 +3181,7 @@ async function runBotTicks(
   //     같은 몫이 나중에 한 번 더 계량된다). 예산 계량은 과소평가만 위험하고 과대평가는 안전한 방향이며,
   //     확률도 "경합 × 120틱마다 1회" 라 무시할 수준이다. 가드를 붙이면 문장이 복잡해지는 값이 아니다.
   //   · DELETE: 같은 조건을 두 번 실행해도 결과가 같다(멱등).
-  const tapeJson = appendTape(row?.tape_json, fresh);
+  const tapeJson = appendTape(row.tape_json, fresh);
   stmts.push(
     env.DB.prepare(
       'UPDATE spot_bot_state SET last_run=?, ref_price=?, drift=?, vol=?, sentiment=?, anchor=?, regime=?, regime_ticks=?, peak=?, trough=?, book_json=?, tape_json=?, live_json=?, pack_json=?, pend_notional=?, pend_rows=?, pend_ticks=?, interest=?, hype=?, fair=?, book_version=book_version+1 WHERE id=? AND last_run=? AND ref_price=? AND book_version=? AND COALESCE(length(tape_json),0)=?',
@@ -3260,6 +3261,8 @@ interface BotTicksOut {
 /** 통합 폴링 한 번의 봇 몫(§ runMarketMakerWith). */
 export interface MarketTick {
   ctx: TickCtx;
+  /** 시장이 열려 있는가 — false 면 상장 전·상폐·없는 코인이라 호가도 체결도 캔들도 없다(§ _coins.ts). */
+  open: boolean;
   /** 호출자가 같이 읽어 달라고 넘긴 문장들의 결과(넘긴 순서 그대로). null = 못 읽었다(batch 실패) → 호출자가 직접 읽는다. */
   extra: D1Result[] | null;
   /** `extra` 로 미리 읽은 **캔들 테이블**(spot_candles·spot_candle_packs)이 `ctx.live`·`ctx.pack` 과 같은 시점의 것인가 — 틱이 없었으면
@@ -3290,46 +3293,59 @@ export async function runMarketMaker(env: Env, pair: string): Promise<TickCtx> {
  * ⚠ batch 는 문장이 몇 개든 D1 호출 1회다(§6 실측) — 읽는 행 수는 예전과 같다(같은 것을 따로 읽던 걸 한 번에 읽을 뿐).
  */
 export async function runMarketMakerWith(env: Env, pair: string, extra: D1PreparedStatement[] = []): Promise<MarketTick> {
-  // 상장 전(§ _shared VIRTUAL_LISTINGS)엔 시장이 없다 — 상태 행도 읽지 않는다(호출자는 null 을 "모른다"로 받아 빈 호가창을 그린다).
-  if (!isListed(pair)) return { ctx: unknownCtx(), extra: null, tablesFresh: false, accountFresh: false };
   // 계량기는 게이트를 통과한 틱만 보지만(§ autoWritesBlocked) 캐시가 낡았을 때(isolate 당 분마다 한 번)는 여기 얹어 왕복을 아낀다.
+  // 코인 목록(§ _coins.ts — 응답에 싣는다)도 낡았으면 여기서 같이 읽는다.
   const wantMeter = meterStale();
+  const wantCoins = coinsStale();
+  const rowStmt = () => env.DB.prepare(`${BOT_ROW_SQL} WHERE id = ?`).bind(pair);
   let row: BotStateRow | null;
   let pendings: PendingLite[] | null = null;
   let extraRes: D1Result[] | null = null;
   try {
     const res = await env.DB.batch([
-      env.DB.prepare(`SELECT ${BOT_STATE_COLS} FROM spot_bot_state WHERE id = ?`).bind(pair),
+      rowStmt(),
       // 벽 판정 · 재호가 sweep · 호가창 표시가 이 한 번을 같이 쓴다(§ runBotTicks preloaded, § loadSpotMarket ctx.pendings)
       env.DB.prepare('SELECT id, user_id, side, limit_price AS price, size, reduce_only, last_fill_at FROM pending_orders WHERE symbol=?').bind(pair),
       ...(wantMeter ? [meterReadStmt(env)] : []),
+      ...(wantCoins ? [coinsStmt(env)] : []),
       ...extra,
     ]);
     row = (res[0].results[0] as BotStateRow | undefined) ?? null;
     pendings = res[1].results as PendingLite[];
-    if (wantMeter) primeMeter((res[2].results[0] as { rows_est?: number } | undefined)?.rows_est);
-    extraRes = res.slice(wantMeter ? 3 : 2);
+    let at = 2;
+    if (wantMeter) primeMeter((res[at++].results[0] as { rows_est?: number } | undefined)?.rows_est);
+    if (wantCoins) primeCoins(res[at++].results as CoinRow[]);
+    extraRes = res.slice(at);
   } catch (e) {
     // 묶은 읽기가 깨졌다고(옛 DB 의 테이블·컬럼 누락 등) 시장이 서면 안 된다 — 상태 행만 따로 읽고, 나머지는 각자 읽는다(예전 경로).
     console.error(`[ox64] runMarketMaker(${pair}) batch read failed — 따로 읽는다:`, e instanceof Error ? e.message : e);
-    row = await env.DB.prepare(`SELECT ${BOT_STATE_COLS} FROM spot_bot_state WHERE id = ?`).bind(pair).first<BotStateRow>();
+    row = await rowStmt().first<BotStateRow>();
+  }
+  // ⚠ 시장이 열려 있는지는 캐시가 아니라 **방금 읽은 행**으로 정한다(§ _coins.ts). 상폐 시각을 처음 본 요청이 정산가를 확정한다 —
+  // 그 뒤의 정산은 트리거 평가가 한다(§ _trading settleDelisted, 이 요청이 계정 상태를 실으면 바로 이어서).
+  if (row) noteCoin(row);
+  if (!row || !isOpenCoin(row)) {
+    if (row && needsFreeze(row)) await freezeCoins(env, [pair]);
+    return { ctx: unknownCtx(), open: false, extra: extraRes, tablesFresh: false, accountFresh: true };
   }
   const now = Date.now();
-  const last = row?.last_run ?? 0;
+  const last = row.last_run;
+  const cur = row; // (아래 함수 안에서도 null 이 아님을 타입이 알게)
 
   // 게이트에 막혔거나 예산이 걸렸으면 틱은 없지만 **방금 읽은 행이 곧 현재 시장**이라 그대로 넘긴다(같은 batch 의 대기 주문까지).
   // 틱을 도는 경우엔 runBotTicks 가 같은 행을 다시 푸므로 여기선 필요할 때만 푼다(CPU — § runBotTicks).
   const asRead = (): MarketTick => ({
     ctx: {
-      book: parseBook(row?.book_json),
-      tape: displayTape(row?.tape_json), // 체결 목록에 쓰는 만큼만(§ displayTape)
+      book: parseBook(cur.book_json),
+      tape: displayTape(cur.tape_json), // 체결 목록에 쓰는 만큼만(§ displayTape)
       pendings,
-      live: parseLive(row?.live_json),
-      pack: row?.pack_json ?? null,
-      ref: row?.ref_price ?? null,
-      mark: row?.ref_price ?? null,
-      tapeJson: row?.tape_json ?? null,
+      live: parseLive(cur.live_json),
+      pack: cur.pack_json,
+      ref: cur.ref_price,
+      mark: cur.ref_price,
+      tapeJson: cur.tape_json,
     },
+    open: true,
     extra: extraRes,
     tablesFresh: true, // 상태 행과 미리 읽은 테이블이 같은 batch(한 트랜잭션)다
     accountFresh: true,
@@ -3347,8 +3363,8 @@ export async function runMarketMakerWith(env: Env, pair: string, extra: D1Prepar
   // 틱은 메모리에서 돌고 커밋은 한 번이라 **D1 쿼리·쓰기는 틱 수와 무관**하다. CPU 는 틱 수에 비례하지만
   // 따라잡는 중간 틱은 사다리를 건너뛰어 가볍다(§ LadderDebt — 무료 플랜 10ms 는 Pages Functions 에도 걸린다).
   const ticks = last > 0 ? clamp(Math.ceil((now - last) / (TICK_REF_SEC * 1000)), 1, POLL_CATCHUP_MAX_TICKS) : 1;
-  const out = await runBotTicks(env, pair, row, await resolveRef(env, pair, row), ticks, true, pendings ?? undefined);
-  return { ctx: out.ctx, extra: extraRes, tablesFresh: out.tablesFresh, accountFresh: out.committed && !out.touched };
+  const out = await runBotTicks(env, pair, row, ticks, true, pendings ?? undefined);
+  return { ctx: out.ctx, open: true, extra: extraRes, tablesFresh: out.tablesFresh, accountFresh: out.committed && !out.touched };
 }
 
 /**
@@ -3361,16 +3377,13 @@ export async function runMarketMakerWith(env: Env, pair: string, extra: D1Prepar
  * `budget` = 이 페어에 쓸 수 있는 틱 수(cron 이 코인 수로 나눈 몫). 유저가 보고 있으면 그보다 적게 돈다(§ burstTicks).
  */
 export async function runMarketMakerBurst(env: Env, pair: string, budget: number = BOT_BURST_TICKS): Promise<number[]> {
-  if (!isListed(pair)) return []; // 상장 전(§ _shared VIRTUAL_LISTINGS)
   // 예산 초과면 이번 버스트는 통째로 건너뛴다(§ _budget.ts) — 버스트당 1회만 판정하면 되므로
   // 틱마다 조회가 붙지 않는다. 트리거 sweep(강제청산·지정가·SL/TP)은 **막지 않는다**: 그건 돈이 걸린
   // 기능이라 멈추면 유저 손실로 이어지고, 애초에 폭주하지도 않는다.
   if (await autoWritesBlocked(env, 'bot')) return [];
-  const row = await env.DB.prepare(`SELECT ${BOT_STATE_COLS} FROM spot_bot_state WHERE id = ?`).bind(pair).first<BotStateRow>();
-  // ⚠ 상태 행이 없을 때의 부트스트랩은 runBotTicks 안으로 옮겼다 — 폴링 경로도 커밋이 가드 UPDATE 가
-  // 되면서 같은 처리가 필요해졌고, 두 곳에 두면 한쪽만 고쳐질 여지가 생긴다.
-  const ticks = burstTicks(row?.last_run ?? 0, budget);
-  return (await runBotTicks(env, pair, row, await resolveRef(env, pair, row), ticks, false)).path;
+  const row = await env.DB.prepare(`${BOT_ROW_SQL} WHERE id = ?`).bind(pair).first<BotStateRow>();
+  if (!row || !isOpenCoin(row)) return []; // 상장 전·상폐(§ _coins.ts)
+  return (await runBotTicks(env, pair, row, burstTicks(row.last_run, budget), false)).path;
 }
 
 /** 한 번의 cron 버스트가 페어마다 남긴 것 — 지나온 기준가 경로(트리거 범위 판정용)와 마지막 기준가(시세 시드). */
@@ -3391,25 +3404,25 @@ export interface BurstResult {
  */
 export async function runMarketMakerBursts(env: Env, budgetPerPair: number): Promise<Record<string, BurstResult>> {
   const out: Record<string, BurstResult> = {};
-  // 상장 전 코인(§ _shared VIRTUAL_LISTINGS)은 읽지도 돌리지도 않는다 — 상장 시각이 지난 첫 실행이 상장가 행에서 시장을 연다.
-  const PAIRS = VIRTUAL_PAIRS.filter((p) => isListed(p));
-  if (PAIRS.length === 0) return out;
-  let rows: (BotStateRow | null)[];
+  let rows: BotStateRow[];
   let pendings: (PendingLite & { symbol: string })[];
   try {
+    // 코인 목록도 이 한 번으로 안다 — 전 코인의 행을 읽으므로(상장 전 행은 비어 있고, 상폐된 행은 정산가를 정할 때 비운다).
     const res = await env.DB.batch([
       meterReadStmt(env),
-      ...PAIRS.map((p) => env.DB.prepare(`SELECT ${BOT_STATE_COLS} FROM spot_bot_state WHERE id = ?`).bind(p)),
+      env.DB.prepare(BOT_ROW_SQL),
       env.DB.prepare(
-        `SELECT symbol, id, user_id, side, limit_price AS price, size, reduce_only, last_fill_at FROM pending_orders WHERE symbol IN (${PAIRS.map(() => '?').join(',')})`,
-      ).bind(...PAIRS),
+        'SELECT symbol, id, user_id, side, limit_price AS price, size, reduce_only, last_fill_at FROM pending_orders WHERE symbol IN (SELECT id FROM spot_bot_state)',
+      ),
     ]);
     primeMeter((res[0].results[0] as { rows_est?: number } | undefined)?.rows_est);
-    rows = PAIRS.map((_, i) => (res[1 + i].results[0] as BotStateRow | undefined) ?? null);
-    pendings = res[1 + PAIRS.length].results as (PendingLite & { symbol: string })[];
+    rows = res[1].results as BotStateRow[];
+    pendings = res[2].results as (PendingLite & { symbol: string })[];
+    primeCoins(rows);
   } catch (e) {
     console.error('[ox64] runMarketMakerBursts batch read failed — 페어별 경로로:', e instanceof Error ? e.message : e);
-    for (const p of PAIRS) {
+    await ensureCoins(env);
+    for (const { id: p } of coinRows().filter((c) => isOpenCoin(c))) {
       try {
         const path = await runMarketMakerBurst(env, p, budgetPerPair);
         out[p] = { path, ref: null }; // 이 경로는 대기 주문 유무를 모른다 — 시세는 호출자가 다시 읽는다
@@ -3419,15 +3432,19 @@ export async function runMarketMakerBursts(env: Env, budgetPerPair: number): Pro
     }
     return out;
   }
+  // 상폐 시각이 지난 코인의 정산가를 정한다 — 아무도 안 보고 있으면 여기가 처음이다(정산은 바로 뒤의 /sweep 이 한다). 예산과 무관하다.
+  const due = rows.filter((r) => needsFreeze(r)).map((r) => r.id);
+  if (due.length) await freezeCoins(env, due);
   // 예산 초과면 버스트를 통째로 건너뛴다(§ runMarketMakerBurst) — 계량값은 위 batch 가 이미 캐시에 넣었다.
   if (await autoWritesBlocked(env, 'bot')) return out;
-  for (let i = 0; i < PAIRS.length; i++) {
-    const pair = PAIRS[i];
-    const row = rows[i];
+  for (const row of rows) {
+    // 상장 전 코인은 돌리지 않는다 — 상장 시각이 지난 첫 실행이 상장가 행에서 시장을 연다. 상폐된 코인도(§ _coins.ts).
+    if (!isOpenCoin(row)) continue;
+    const pair = row.id;
     try {
-      const ticks = burstTicks(row?.last_run ?? 0, budgetPerPair);
+      const ticks = burstTicks(row.last_run, budgetPerPair);
       const mine = pendings.filter((p) => p.symbol === pair);
-      const { path } = await runBotTicks(env, pair, row, await resolveRef(env, pair, row), ticks, false, mine);
+      const { path } = await runBotTicks(env, pair, row, ticks, false, mine);
       // 커밋된 마지막 기준가를 시드로 넘긴다 — cron 경로는 커밋 뒤 sweep 을 하지 않으므로(§ runBotTicks wantCtx) 대기 주문이
       // 있어도 기준가가 그 사이 바뀌지 않는다. 커밋이 경합에서 졌으면 path 가 비어 null(호출자가 다시 읽는다).
       out[pair] = { path, ref: path.length ? path[path.length - 1] : null };
@@ -3459,7 +3476,8 @@ export async function recordVirtualFill(
   // 지금은 사다리가 JSON 한 칸이라 한 번 읽어 메모리에서 깎고 아래 batch 에 되쓰기 1문장만 얹는다.
   const oppositeSide: 'buy' | 'sell' = takerSide === 'buy' ? 'sell' : 'buy';
   const bookRow = await env.DB.prepare(`SELECT ${BOOK_COLS} FROM spot_bot_state WHERE id=?`).bind(pair).first<BookRow>();
-  const book = parseBook(bookRow?.book_json);
+  if (!bookRow || !isOpenCoin(bookRow)) return; // 상폐된 코인엔 반영할 시장이 없다(§ _coins.ts)
+  const book = parseBook(bookRow.book_json);
   const fills = new Map<string, BotFill>(); // 상대편이 된 봇들(재고/현금/수수료 정산용)
   let remaining = size;
   for (const level of makerLevels(book, oppositeSide, null)) {
@@ -3477,12 +3495,9 @@ export async function recordVirtualFill(
   }
 
   await env.DB.batch([
-    bookWriteStmt(env, pair, book, bookRow?.book_version ?? 0),
+    bookWriteStmt(env, pair, book, bookRow.book_version),
     userTapeStmt(env, pair, [{ price, size }], takerSide, now),
-    // 유저 체결은 관심을 끈다(§ interestBumpOf) — 같은 upsert 에 컬럼 하나가 붙을 뿐이라 행·문장 증가 0.
-    env.DB.prepare(
-      `INSERT INTO spot_bot_state (id, last_run, ref_price) VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET ref_price = excluded.ref_price, ${FAIR_FOLLOW_SQL}, ${INTEREST_BUMP_SQL}`,
-    ).bind(pair, now, price, interestBumpOf(size)),
+    userImpactStmt(env, pair, price, null, size),
     ...candleUpsertOne(env, pair, price, size, takerSide, now), // 영속 캔들 갱신
     // 이 경로(호가창 walking 을 안 타는 SL/TP 정산 등)의 상대편도 봇이다 — 재고/현금/수수료를 똑같이 정산한다.
     ...(await botFillStmts(env, pair, fills, oppositeSide, now)),
@@ -3524,8 +3539,10 @@ const MAKER_SNAPSHOT_LIMIT = 60; // 스냅샷으로 읽어오는 봇 호가 레�
 // 평균회귀로 서서히 되돌아옴 = 현실적인 임팩트 감쇠). 봇↔봇 합성체결엔 적용 안 함.
 // ⚠ 기준선 tether 가 없으므로(2026-09-23) 유저가 옮긴 가격은 그 자리에서 새 출발점이 된다 — 끌려 돌아갈 곳이 없다.
 // ⚠ 2026-10-28 부터 가격엔 되돌림 자체가 없다(§ 마팅게일 문단) — anchor 는 군중 심리(과열 판정)에만 쓰이므로 이 값은 이제
-//   "큰 체결 뒤 군중이 새 가격을 얼마나 빨리 받아들이나"만 정한다. 시장충격은 기준가(와 공정가, § FAIR_FOLLOW_SQL)에 그대로 남는다.
+//   "큰 체결 뒤 군중이 새 가격을 얼마나 빨리 받아들이나"만 정한다. 시장충격은 기준가(와 공정가, § USER_IMPACT_SQL)에 그대로 남는다.
 const ANCHOR_TRADE_PULL = 0.5;
+/** 유저 체결 뒤의 화면 시세(mark) — 체결 평균가 = 새 기준가. 상폐가 예약된 코인은 유저 체결이 가격을 안 옮기므로(§ USER_IMPACT_SQL) 지금 기준가. */
+const markAfter = (st: BookRow & { ref_price: number }, avgPrice: number): number => (st.delist_at == null ? avgPrice : st.ref_price);
 
 /** 이 체결을 **덮친 쪽**(taker). 유저가 시장가/marketable 지정가로 들어가면 'user', 이미 걸려 있던
  * 유저 지정가를 봇 호가가 덮치면 'bot' — **체결내역 라벨(매수/매도 색)만** 이걸로 뒤집힌다(포지션·잔고·
@@ -3600,11 +3617,12 @@ export async function matchLimitPendingAgainstBook(env: Env, pendingId: string, 
     env.DB.prepare('SELECT balance, total_volume FROM users WHERE id=?').bind(p.user_id).first<{ balance: number; total_volume: number }>(),
     env.DB.prepare(`SELECT ${BOOK_COLS} FROM spot_bot_state WHERE id=?`).bind(pair).first<BookRow>(),
   ]);
+  if (!bookRow || !isOpenCoin(bookRow)) return 0; // 상폐된 코인 — 정산이 이 주문을 지우고 증거금을 돌려준다(§ _trading settleDelisted)
   const limitFeeRate = vipOf(me?.total_volume ?? 0).rate;
   const { opp, same } = splitHeld(held, p.side);
   const effLev = same ? same.leverage : p.leverage; // 물타기 시 기존 레버리지 고정
   const dirOpp = opp?.side === 'long' ? 1 : -1;
-  const book = parseBook(bookRow?.book_json);
+  const book = parseBook(bookRow.book_json);
   // ⚠⚠ 증거금은 **실제 체결가 기준**이어야 한다(2026-10-01). 주문 때는 지정가 기준으로 잠갔으므로, 지정가보다 유리하게 체결되면
   // (숏을 더 비싸게 · 레버리지가 더 낮은 기존 포지션에 합침) 잠근 것보다 더 든다. 그 차이를 안 걷으면 **레버리지 상한이 뚫린다** —
   // 1e-12 에 숏 지정가를 걸면 잠그는 돈이 ≈0 인데 매수호가 전부(~1.0)에 체결돼 증거금 없는 포지션이 생겼다(감사). 그래서 추가분은
@@ -3704,7 +3722,7 @@ export async function matchLimitPendingAgainstBook(env: Env, pendingId: string, 
   const stmts: D1PreparedStatement[] = [claim, guardStmt(env)];
   // 반대 포지션 선점(읽은 수량·증거금 그대로일 때만 줄인다) — 그 사이 다른 청산·체결이 바꿨으면 batch 전체가 되돌려지고 주문은 대기.
   if (net) stmts.push(positionClaimStmt(env, p.user_id, net.pos, net.cut), guardStmt(env));
-  stmts.push(bookWriteStmt(env, pair, book, bookRow?.book_version ?? 0));
+  stmts.push(bookWriteStmt(env, pair, book, bookRow.book_version));
   if (opens) {
     stmts.push(
       ...positionAddStmts(env, {
@@ -3724,9 +3742,7 @@ export async function matchLimitPendingAgainstBook(env: Env, pendingId: string, 
   stmts.push(
     // 체결 테이프는 walking 한 가격대별로 여러 줄(상한 USER_PRINT_MAX), 캔들은 walking 구간의 OHLC.
     userTapeStmt(env, pair, prints, tapeSide, now),
-    env.DB.prepare(
-      `INSERT INTO spot_bot_state (id,last_run,ref_price) VALUES (?,?,?) ON CONFLICT(id) DO UPDATE SET ref_price=excluded.ref_price, ${FAIR_FOLLOW_SQL}, ${INTEREST_BUMP_SQL}`,
-    ).bind(pair, now, roundOx(fillAvg), interestBumpOf(filled)),
+    userImpactStmt(env, pair, roundOx(fillAvg), null, filled),
     ...candleUpsertStmts(env, pair, { open: openPx, high, low, close: roundOx(lastPx), volume: filled, ...sideVol(tapeSide, filled) }, now),
   );
   // 체결 이력(주문내역)엔 이번 호출의 체결을 가중평균가로 — 줄인 몫(close, 실현손익)과 연 몫(open)을 따로 1건씩.
@@ -3826,7 +3842,8 @@ export async function matchMarketOxOrder(
 ): Promise<{
   filled: number;
   avgPrice: number;
-  reason?: 'liquidity' | 'margin' | 'changed';
+  mark?: number; // 체결 뒤의 기준가(§ markAfter) — 화면 시세는 이걸 쓴다
+  reason?: 'liquidity' | 'margin' | 'changed' | 'closed'; // closed = 상장 전·상폐된 코인
   short?: 'liquidity' | 'margin';
   reduced: number; // 반대 포지션에서 줄인 수량(원웨이)
   opened: number; // 새로 열거나 같은 방향에 합친 수량
@@ -3836,7 +3853,7 @@ export async function matchMarketOxOrder(
 }> {
   const isLong = side === 'long';
   const openMakerSide: 'buy' | 'sell' = isLong ? 'sell' : 'buy'; // 봇이 잡는 쪽(롱 진입이면 봇이 매도)
-  const none = (reason: 'liquidity' | 'margin' | 'changed') => ({ filled: 0, avgPrice: 0, reason, reduced: 0, opened: 0, closedSide: null });
+  const none = (reason: 'liquidity' | 'margin' | 'changed' | 'closed') => ({ filled: 0, avgPrice: 0, reason, reduced: 0, opened: 0, closedSide: null });
 
   // ── 1) 필요한 값을 몇 번의 read 로 한 번에 확보(예전엔 청크마다 read/batch 왕복이라 대량이 느리고
   //        리쿼트와 경합해 정체됐다). 수수료율은 주문 전체에 한 번만 확정(청크마다 등급이 바뀌지 않게). ──
@@ -3857,7 +3874,8 @@ export async function matchMarketOxOrder(
   const bal0 = me?.balance ?? 0;
   const st = stRes.results[0] as ({ ref_price: number; anchor: number } & BookRow) | undefined;
   const botVol = botVolMap(botRes.results);
-  const est = st?.ref_price ?? 1;
+  if (!st || !isOpenCoin(st)) return none('closed'); // 이 행이 진실이다(§ _coins.ts). 커밋 순간은 positionAddStmts 의 가드가 본다
+  const est = st.ref_price;
 
   // 감당 가능 수량으로 목표를 먼저 클램프(부풀린 평단→즉시 강제청산 방지, 기존 로직 유지). 반대 포지션을 줄이는 몫은 증거금이
   // 들지 않으므로 클램프 밖이고, 그걸 다 닫으면 그 증거금도 여는 몫의 가용으로 돌아온다(정밀한 판정은 아래 walking 이 한다).
@@ -3870,7 +3888,7 @@ export async function matchMarketOxOrder(
 
   // ── 2) 위에서 함께 읽어온 봇 사다리를 메모리에서 walking(청크마다 왕복하지 않는다). 사다리가 끝나면 거기서 멈춘다
   //        (§ 위 "호가에 있는 물량만" — 봇이 잔량을 받아 주는 합성 흡수는 없다). ──
-  const book = parseBook(st?.book_json);
+  const book = parseBook(st.book_json);
   type MemFill = { level: BookLevel; makerUserId: string; price: number; size: number };
   const planned: MemFill[] = [];
   let remaining = target;
@@ -3968,7 +3986,7 @@ export async function matchMarketOxOrder(
   const opens = oFilled > EPS;
   const openMargin = oCost / effLev; // Σ(price*size)/effLev
   const newRef = roundOx(avgPrice); // ⚠ 기준가 = 가중평균가(§ 위 "유저 체결 뒤 기준가")
-  const anchor0 = st?.anchor && st.anchor > 0 ? st.anchor : est;
+  const anchor0 = st.anchor > 0 ? st.anchor : est;
   const newAnchor = roundOx(anchor0 + (newRef - anchor0) * ANCHOR_TRADE_PULL); // 유저 임팩트가 적정가를 끌어당김
   const now = Date.now();
 
@@ -3988,7 +4006,7 @@ export async function matchMarketOxOrder(
   }
   // 소비한 사다리를 best-effort 로 되쓴다(그 사이 재호가가 있었으면 0행이어도 무방 — 봇은 무한 유동성이라
   // 환불/재시도 없이 체결은 그대로 성립. 이 best-effort 가 예전 claim-실패-스핀 정체를 없앤 그 원칙이다).
-  stmts.push(bookWriteStmt(env, pair, book, st?.book_version ?? 0));
+  stmts.push(bookWriteStmt(env, pair, book, st.book_version));
   if (opens) {
     stmts.push(
       ...positionAddStmts(env, { uid, symbol: pair, side, price: oCost / oFilled, size: oFilled, leverage: effLev, margin: openMargin, stopLoss: sl, takeProfit: tp, now }),
@@ -3998,11 +4016,7 @@ export async function matchMarketOxOrder(
   // 시장가가 "한 줄에 몇 백만 개"로 찍혔다. 봇 상대라 counterparty 는 표시용. 줄이는 몫·여는 몫 모두 같은 방향의 테이커다.
   const prints = splitPrints(settled);
   stmts.push(userTapeStmt(env, pair, prints, isLong ? 'buy' : 'sell', now));
-  stmts.push(
-    env.DB.prepare(
-      `INSERT INTO spot_bot_state (id,last_run,ref_price,anchor) VALUES (?,?,?,?) ON CONFLICT(id) DO UPDATE SET ref_price=excluded.ref_price, anchor=excluded.anchor, ${FAIR_FOLLOW_SQL}, ${INTEREST_BUMP_SQL}`,
-    ).bind(pair, now, newRef, newAnchor, interestBumpOf(filled)),
-  );
+  stmts.push(userImpactStmt(env, pair, newRef, newAnchor, filled));
   stmts.push(...candleUpsertStmts(env, pair, { open: openPx, high, low, close: roundOx(lastPx), volume: filled, ...sideVol(isLong ? 'buy' : 'sell', filled) }, now));
   if (net) {
     stmts.push(
@@ -4026,6 +4040,7 @@ export async function matchMarketOxOrder(
   return {
     filled,
     avgPrice,
+    mark: markAfter(st, avgPrice),
     short,
     reduced: net?.cut.size ?? 0,
     opened: oFilled,
@@ -4056,7 +4071,7 @@ async function closePositionAgainstBook(
   pending: PendingRow | null,
   aggressor: Aggressor = 'user',
   io: FillIO = {},
-): Promise<{ filled: number; avgPrice: number; changed?: boolean; tail?: D1Result[] | null }> {
+): Promise<{ filled: number; avgPrice: number; mark?: number; changed?: boolean; tail?: D1Result[] | null }> {
   const pair = pos.symbol; // 페어는 포지션 행에서 온다(호출부가 따로 넘기지 않는다)
   const closeTaker = pos.side === 'long' ? 'short' : 'long'; // 청산 방향(롱 청산=매도=short, 봇 매수호가 소비)
   const userSide: 'buy' | 'sell' = pos.side === 'long' ? 'sell' : 'buy'; // 유저가 실제로 사고파는 방향(롱 청산=매도)
@@ -4071,8 +4086,9 @@ async function closePositionAgainstBook(
   const closeFeeRate = vipOf((meRes.results[0] as { total_volume?: number } | undefined)?.total_volume ?? 0).rate;
   const st = stRes.results[0] as ({ ref_price: number; anchor: number } & BookRow) | undefined;
   const botVol = botVolMap(botRes.results);
-  const est = st?.ref_price ?? pos.entry_price;
-  const book = parseBook(st?.book_json);
+  if (!st || !isOpenCoin(st)) return { filled: 0, avgPrice: 0 }; // 상폐된 코인 — 포지션은 정산가로 정산된다(§ _trading settleDelisted)
+  const est = st.ref_price;
+  const book = parseBook(st.book_json);
 
   type MemFill = { level: BookLevel; makerUserId: string; price: number; size: number };
   const planned: MemFill[] = [];
@@ -4120,7 +4136,7 @@ async function closePositionAgainstBook(
   const fullyClosed = filled >= pos.size - sizeEps(pos.size);
   const marginReleased = fullyClosed ? pos.margin : marginPerUnit * filled;
   const newRef = roundOx(avgPrice); // ⚠ 기준가 = 가중평균가(§ 위 "유저 체결 뒤 기준가")
-  const anchor0 = st?.anchor && st.anchor > 0 ? st.anchor : est;
+  const anchor0 = st.anchor > 0 ? st.anchor : est;
   const newAnchor = roundOx(anchor0 + (newRef - anchor0) * ANCHOR_TRADE_PULL); // 유저 청산 임팩트도 적정가를 끌어당김
   const now = Date.now();
 
@@ -4143,15 +4159,11 @@ async function closePositionAgainstBook(
   }
   stmts.push(env.DB.prepare('UPDATE users SET balance = balance + ? WHERE id = ?').bind(marginReleased + pnlTotal - closeFeeTotal, uid));
   // 소비한 사다리를 best-effort 로 되쓴다(재호가가 끼었으면 0행 — 봇은 무한 유동성이라 체결은 성립).
-  stmts.push(bookWriteStmt(env, pair, book, st?.book_version ?? 0));
+  stmts.push(bookWriteStmt(env, pair, book, st.book_version));
   // 청산도 walking 한 가격대별로 여러 줄(§ userTapeStmt) — 진입과 같은 규칙.
   const prints = splitPrints(planned.map((f) => ({ price: f.price, size: f.size })));
   stmts.push(userTapeStmt(env, pair, prints, tapeSide, now));
-  stmts.push(
-    env.DB.prepare(
-      `INSERT INTO spot_bot_state (id,last_run,ref_price,anchor) VALUES (?,?,?,?) ON CONFLICT(id) DO UPDATE SET ref_price=excluded.ref_price, anchor=excluded.anchor, ${FAIR_FOLLOW_SQL}, ${INTEREST_BUMP_SQL}`,
-    ).bind(pair, now, newRef, newAnchor, interestBumpOf(filled)),
-  );
+  stmts.push(userImpactStmt(env, pair, newRef, newAnchor, filled));
   stmts.push(...candleUpsertStmts(env, pair, { open: openPx, high, low, close: roundOx(lastPx), volume: filled, ...sideVol(tapeSide, filled) }, now));
   stmts.push(
     env.DB.prepare('INSERT INTO orders (id,user_id,symbol,side,price,size,leverage,kind,pnl,created_at) VALUES (?,?,?,?,?,?,?,?,?,?)').bind(
@@ -4174,7 +4186,7 @@ async function closePositionAgainstBook(
   if (io.tail) stmts.push(...io.tail);
   const res = await guardedBatchResults(env, stmts);
   if (!res) return { filled: 0, avgPrice: 0, changed: true };
-  return { filled, avgPrice, tail: io.tail ? res.slice(tailAt) : null };
+  return { filled, avgPrice, mark: markAfter(st, avgPrice), tail: io.tail ? res.slice(tailAt) : null };
 }
 
 /** OX 시장가 청산 — 봇 호가창을 walking 하며 있는 물량만큼만 청산(매물 없으면 부분). order.ts close 액션과

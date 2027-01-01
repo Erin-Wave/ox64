@@ -7,8 +7,6 @@ import {
   getSession,
   isSymbol,
   isVirtualSymbol,
-  isListed,
-  notListedMsg,
   fetchPrice,
   fetchBook,
   takeSideOf,
@@ -52,6 +50,7 @@ import {
 
 import { checkTriggers, scanTriggers, POLL_FILL_Q, ACTION_FILL_Q } from '../_trading';
 import { autoWritesBlocked } from '../_budget';
+import { DELISTED_MSG, coinOpenGuardStmt, entryRefusal } from '../_coins';
 
 const ENTRY_BLOCKED_MSG =
   '오늘 서버 사용량이 무료 한도의 안전선에 닿아 새 진입을 잠시 멈췄습니다. 청산·취소·SL/TP 는 그대로 됩니다. 한국시간 오전 9시에 풀립니다.';
@@ -275,7 +274,7 @@ async function placeLimitLegs(
         const left = first.size - r.filled;
         firstDone = left <= sizeEps(first.size);
         first.size = Math.max(0, left);
-        marks[symbol] = r.avgPrice;
+        marks[symbol] = r.mark ?? r.avgPrice;
         iocNote = `즉시 체결 ${qtyText(r.filled)} 개` + (r.reduced > 0 ? ` — ${entryNotice(side, r.filled, r.reduced, r.opened, r.closedSide)}` : '');
       }
     }
@@ -361,15 +360,17 @@ async function placeLimitLegs(
   }
   // ⚠⚠ 증거금 잠금(차감) + 가드 + 주문을 **한 batch** 로(2026-10-01). 예전엔 둘을 한 batch 에 넣고 가드 결과를 안 봐서
   // 0행이어도 주문이 생겼다 — 동시에 여러 번 보내면 증거금 없는 주문이 생기고, **취소하면 안 낸 증거금이 환불**됐다.
-  const stmts =
-    margin > 0
-      ? [env.DB.prepare(`UPDATE users SET ${col} = ${col} - ? WHERE id = ? AND ${col} - ? >= ?`).bind(margin, uid, margin, -uPnL), guardStmt(env), ...inserts]
-      : [...inserts];
+  const stmts: D1PreparedStatement[] = [];
+  if (isVirtualSymbol(symbol)) stmts.push(coinOpenGuardStmt(env, symbol, now)); // 그 순간 상폐됐으면 주문 자체가 없던 일이 된다(§ _coins.ts)
+  if (margin > 0) {
+    stmts.push(env.DB.prepare(`UPDATE users SET ${col} = ${col} - ? WHERE id = ? AND ${col} - ? >= ?`).bind(margin, uid, margin, -uPnL), guardStmt(env));
+  }
+  stmts.push(...inserts);
   // 응답용 읽기는 **맨 끝**에(§ spot.ts FillIO.tail — 가드보다 뒤라 판정에 끼지 않고, 쓰기 직후의 상태를 본다)
   const tailAt = stmts.length;
   if (tail) stmts.push(...tail);
   const res = await guardedBatchResults(env, stmts);
-  if (!res) return fail(noMarginMsg(available, avgOpenPx, leverage, 0));
+  if (!res) return fail((isVirtualSymbol(symbol) ? await entryRefusal(env, symbol) : null) ?? noMarginMsg(available, avgOpenPx, leverage, 0));
   // (가상 코인의 크로스 몫은 위에서 이미 즉시 체결했다 — 여기 걸린 줄은 대기다. 실제 코인은 다음 평가에서 mark 크로스로 체결된다.)
 
   const reduced = rows.reduce((a, r) => a + (r.reduce ? r.size : 0), 0);
@@ -463,22 +464,17 @@ async function handle(request: Request, env: Ctx['env']): Promise<Response> {
   // 커서가 없으면(구버전 클라·최초) 전체를 주므로 무회귀다.
   const since = Number(body.ordersSince) || undefined;
 
-  // 상장 전 가상 코인(§ _shared VIRTUAL_LISTINGS)은 새 주문을 받지 않는다 — 봇 시장이 아직 없다(호가 0, 기준가 = 상장가 고정).
-  // 상장 전엔 포지션·주문이 있을 수 없으므로 청산·취소 같은 다른 액션은 따로 막을 필요가 없다.
-  if (
-    (body.action === 'open' || body.action === 'limitOpen' || body.action === 'limitRange' || body.action === 'conditionalOpen') &&
-    typeof body.symbol === 'string' &&
-    !isListed(body.symbol)
-  )
-    return bad(notListedMsg(body.symbol), 403);
+  // 없는 코인 · 상장 전 · 상폐된 코인(§ _coins.ts)은 새 주문을 받지 않는다. 캐시로 미리 거르는 것이고(왕복 0), 진짜 판정은 각 경로가 읽은 코인
+  // 행과 커밋 순간의 가드가 한다. 청산·취소 같은 다른 액션은 막을 필요가 없다 — 상폐되면 트리거 점검이 먼저 정산해 남은 게 없다.
+  const opening = body.action === 'open' || body.action === 'limitOpen' || body.action === 'limitRange' || body.action === 'conditionalOpen';
+  if (opening && typeof body.symbol === 'string' && isVirtualSymbol(body.symbol)) {
+    const no = await entryRefusal(env, body.symbol);
+    if (no) return bad(no, 403);
+  }
 
   // ⚠ 오늘 D1 쓰기가 운영 상한(무료 한도의 95%)에 가까우면 **새 위험을 여는 주문만** 받지 않는다(§ _budget ENTRY_BLOCK_DAY_ROWS).
   // 청산·지정가 청산·취소·수정·SL/TP 는 그대로 — 포지션을 줄이는 길은 막지 않는다. 판정은 isolate 캐시(60초)라 D1 읽기는 거의 0.
-  if (
-    (body.action === 'open' || body.action === 'limitOpen' || body.action === 'limitRange' || body.action === 'conditionalOpen') &&
-    (await autoWritesBlocked(env, 'entry'))
-  )
-    return bad(ENTRY_BLOCKED_MSG, 429);
+  if (opening && (await autoWritesBlocked(env, 'entry'))) return bad(ENTRY_BLOCKED_MSG, 429);
 
   // 지정가/SL·TP/강제청산 체크는 각 액션 안에서 호출한다(수동 액션과 레이스 방지). 반환된 마크가격
   // 맵을 loadState 로 넘겨 클라가 서버와 동일 시세로 청산가/평가자산을 즉시 계산하게 한다.
@@ -530,11 +526,12 @@ async function handle(request: Request, env: Ctx['env']): Promise<Response> {
       });
       // 사유를 구분해서 답한다 — 잔고 레이스로 못 넣은 걸 "호가 물량이 없다"로 답하면 원인을 오해한다.
       if (!(r.filled > 0)) {
+        if (r.reason === 'closed') return bad((await entryRefusal(env, symbol)) ?? DELISTED_MSG, 403);
         return r.reason === 'changed'
           ? bad(CHANGED_MSG, 409)
           : bad(r.reason === 'margin' ? RACE_MSG : '체결 가능한 호가 물량이 없습니다');
       }
-      marks[symbol] = r.avgPrice || ref;
+      marks[symbol] = r.mark ?? ref;
       // 응답은 체결 batch 끝에서 읽은 계정 상태로(§ FillIO.tail) — loadState 는 더 읽지 않는다.
       const after = r.tail ? parseStateRows(r.tail) : null;
       return json({
@@ -637,10 +634,10 @@ async function handle(request: Request, env: Ctx['env']): Promise<Response> {
     // OX/USDT 시장가 청산 = 봇 호가창을 walking 하며 "있는 물량만" 실제 호가 가격에 청산(매물 없으면 부분).
     // ⚠ 예전엔 호가창 무관하게 ref 한 값에 전량 청산돼 "매물 없어도 전량 청산"되던 버그 → 진입과 대칭으로 교체.
     if (isVirtualSymbol(pos.symbol)) {
-      const { filled, avgPrice, changed, tail } = await marketCloseOxPosition(env, uid, pos, closeSize, { pre, tail: stateReadStmts(env, uid, since) });
+      const { filled, mark, changed, tail } = await marketCloseOxPosition(env, uid, pos, closeSize, { pre, tail: stateReadStmts(env, uid, since) });
       if (changed) return bad(CHANGED_MSG, 409); // 그 사이 다른 청산·체결이 이 포지션을 바꿨다(연타·두 탭·트리거)
       if (!(filled > 0)) return bad('청산할 수 있는 호가 물량이 없습니다');
-      if (avgPrice > 0) marks[pos.symbol] = avgPrice;
+      if (mark != null) marks[pos.symbol] = mark;
       // 응답은 체결 batch 끝에서 읽은 계정 상태로(§ spot.ts FillIO.tail) — loadState 는 더 읽지 않는다.
       const after = tail ? parseStateRows(tail) : null;
       return json({
@@ -774,10 +771,13 @@ async function handle(request: Request, env: Ctx['env']): Promise<Response> {
     // (체결 몫: 가상 코인은 0 — 아래 placeLimitLegs 주석)
     // ⚠ 배치에 필요한 읽기(대기 집계·잔고·포지션·사다리 — § limitReadStmts)를 트리거 점검과 같은 batch 로 싣는다(2026-12-09). 점검이 뭔가
     // 썼을 수 있거나 바깥 시세를 기다렸으면 scan.extra 가 null 이라 아래에서 다시 읽는다.
-    const scan = await scanTriggers(env, uid, undefined, { q: isVirtualSymbol(symbol) ? 0 : ACTION_FILL_Q }, undefined, {
+    const scan = await scanTriggers(env, uid, undefined, { q: isVirtualSymbol(symbol) ? 0 : ACTION_FILL_Q }, symbol, {
       extra: limitReadStmts(env, uid, symbol, typeof side === 'string' ? side : ''),
     });
     const marks = scan.prices;
+    // 위 점검이 이 코인의 행을 방금 읽었으므로(want) 이 판정은 캐시가 아니라 지금 값이다 — 왕복은 늘지 않는다.
+    const no = isVirtualSymbol(symbol) ? await entryRefusal(env, symbol) : null;
+    if (no) return bad(no, 403);
     if (side !== 'long' && side !== 'short') return bad('방향 오류');
     if (!(leverage >= 1 && leverage <= 250)) return bad('레버리지 1~250');
     const isOx = isVirtualSymbol(symbol);
@@ -985,29 +985,29 @@ async function handle(request: Request, env: Ctx['env']): Promise<Response> {
     if ((condCount?.n ?? 0) >= MAX_OPEN_ORDERS) return bad(`조건부 주문은 ${MAX_OPEN_ORDERS}개까지입니다`);
 
     const now = Date.now();
-    await env.DB.prepare(
+    const insert = env.DB.prepare(
       'INSERT INTO conditional_orders (id, user_id, symbol, side, size, leverage, trigger_price, trigger_dir, created_at, repeating, armed, rearm_price, fill_count, max_fills, repeat_mode, cooldown_ms, last_fill_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
-    )
-      .bind(
-        crypto.randomUUID(),
-        uid,
-        symbol,
-        side,
-        size,
-        leverage,
-        triggerPrice,
-        triggerDir,
-        now,
-        repeating ? 1 : 0,
-        1, // armed — 이미 조건을 만족하는 상태로 만들면 아래 checkTriggers 에서 곧바로 1회 실행된다
-        rep.rearmPrice,
-        0,
-        rep.maxFills,
-        rep.repeatMode,
-        rep.cooldownMs,
-        null,
-      )
-      .run();
+    ).bind(
+      crypto.randomUUID(),
+      uid,
+      symbol,
+      side,
+      size,
+      leverage,
+      triggerPrice,
+      triggerDir,
+      now,
+      repeating ? 1 : 0,
+      1, // armed — 이미 조건을 만족하는 상태로 만들면 아래 checkTriggers 에서 곧바로 1회 실행된다
+      rep.rearmPrice,
+      0,
+      rep.maxFills,
+      rep.repeatMode,
+      rep.cooldownMs,
+      null,
+    );
+    // 가상 코인은 그 순간 열려 있을 때만 들어간다(§ _coins.ts — 상폐와 겹치면 주문 자체가 없던 일이 된다)
+    if (!(await guardedBatch(env, isVirtualSymbol(symbol) ? [insert, coinOpenGuardStmt(env, symbol, now)] : [insert]))) return bad(DELISTED_MSG, 403);
 
     // 방금 넣은 조건부까지 포함해 평가(이미 트리거된 스탑이면 즉시 체결). marks 를 loadState 로 전달.
     // 이 액션은 따로 무거운 일을 안 하므로 폴링과 같은 체결 몫을 준다(가상 코인 스탑도 그 자리에서 체결되게).

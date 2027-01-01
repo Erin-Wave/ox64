@@ -10,10 +10,11 @@ import { lockedMargin, positionMargin } from '@/hooks/useEquity';
 import { useIsDesktop } from '@/hooks/useIsDesktop';
 import { tradeHotkeyAllowed, CLOSE_ON_SCREEN_EVENT } from '@/hotkeys';
 import { confirmFarLimit } from '@/limitGuard';
+import { DelistBadge } from '@/components/Listing';
 
 type Tab = 'positions' | 'pending' | 'conditional' | 'history';
 
-const KIND_LABEL: Record<ApiOrder['kind'], string> = { open: '진입', close: '청산', liquidation: '강제청산', convert: '환전' };
+const KIND_LABEL: Record<ApiOrder['kind'], string> = { open: '진입', close: '청산', liquidation: '강제청산', convert: '환전', delist: '상폐 정산' };
 // sv-SE 로케일은 'YYYY-MM-DD HH:mm:ss' 형식으로 떨어져서 KST 타임존 지정과 함께 편하게 재사용.
 const fmtTime = (ms: number) => new Date(ms).toLocaleString('sv-SE', { timeZone: 'Asia/Seoul' });
 
@@ -832,6 +833,7 @@ export default function PositionsPanel() {
                   <div className="flex items-start justify-between gap-2">
                     <div className="flex min-w-0 flex-wrap items-center gap-1.5">
                       {symbolLink(p.symbol)}
+                      <DelistBadge symbol={p.symbol} />
                       {posSideBadge(r)}
                     </div>
                     <div className={`shrink-0 text-right font-medium ${pnlColor(r)}`}>{pnlView(r)}</div>
@@ -884,7 +886,9 @@ export default function PositionsPanel() {
                       onClick={goSymbolOnClick(p.symbol)}
                       className={`cursor-pointer border-b border-border/60 transition hover:bg-panel2 ${r.onScreen ? 'bg-panel2/50' : ''}`}
                     >
-                      <td className="px-3 py-2.5 font-medium text-text">{symbolLink(p.symbol)}</td>
+                      <td className="px-3 py-2.5 font-medium text-text">
+                        {symbolLink(p.symbol)} <DelistBadge symbol={p.symbol} />
+                      </td>
                       <td className="px-3 py-2.5">{posSideBadge(r)}</td>
                       <td className="px-3 py-2.5 text-right text-text" title={r.live != null ? `${fmtPrice(r.live, r.prec)} ${r.quote}` : undefined}>
                         {liveText(r)}

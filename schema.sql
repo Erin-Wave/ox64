@@ -40,7 +40,7 @@ CREATE TABLE IF NOT EXISTS orders (
   price      REAL NOT NULL,           -- 서버 체결가
   size       REAL NOT NULL,
   leverage   INTEGER NOT NULL,
-  kind       TEXT NOT NULL,           -- 'open' | 'close'
+  kind       TEXT NOT NULL,           -- 'open' | 'close' | 'liquidation'(강제청산) | 'convert'(환전) | 'delist'(상폐 정산)
   pnl        REAL,                    -- close 시 실현손익
   created_at INTEGER NOT NULL
 );
@@ -215,22 +215,26 @@ CREATE TABLE IF NOT EXISTS spot_bot_state (
   -- 반올림 전 공정가. ref_price 는 틱 격자(유효숫자 4자리)에 스냅된 값이라 한산한 틱의 작은 이동이 버려지므로
   -- 원본을 따로 둔다. ⚠ ref_price 가 이 값의 반올림일 때만 이어 쓴다 — 유저 체결은 ref_price 만 바꾸므로
   -- 둘이 어긋났다면 유저가 가격을 옮긴 것이고, 그땐 ref_price 에서 다시 시작한다(§ toBotState). 0 = 미초기화
-  fair          REAL NOT NULL DEFAULT 0
+  fair          REAL NOT NULL DEFAULT 0,
+  -- ⚠ 상장·상폐(2027-01-01, functions/_coins.ts) — 이 행 하나가 곧 코인 하나이고, 운영자가 화면(/api/coins)에서 늘리고 줄인다.
+  list_at       INTEGER,                      -- 상장 시각(ms). 그 전엔 목록에만 보인다. NULL = 처음부터 있던 코인
+  list_price    REAL,                         -- 상장가(카운트다운 표시용)
+  delist_at     INTEGER,                      -- 상폐 시각(ms). NULL = 예정 없음. 예약된 동안 유저 체결은 가격을 옮기지 않는다
+  settle_price  REAL                          -- 정산가. 상폐 시각에 한 번 정해지고, 그 뒤로 이 코인은 멈춘다
 );
 
--- 가상 코인 시작가 — 이 행이 있어야 그 페어의 봇이 돈다(functions/api/spot.ts VIRTUAL_PAIRS 와 짝).
--- ⚠ 새 가상 코인을 추가할 때 손댈 곳은 (1) VIRTUAL_PAIRS (2) src/symbols.ts VIRTUAL_SYMBOLS (3) 이 INSERT
--- 셋뿐이다. last_run=0 이면 다음 cron/폴링이 곧바로 첫 사다리를 깐다.
-INSERT OR IGNORE INTO spot_bot_state (id, last_run, ref_price, anchor) VALUES
-  ('OXUSDT', 0, 1, 1),
-  ('EWUSDT', 0, 1, 1);
--- ⚠ 상장 예정 코인(2026-11-20, functions/_shared.ts VIRTUAL_LISTINGS)은 last_run = **상장 시각**(ms)으로 넣는다 — 상장 전엔 봇이
--- 이 행을 건드리지 않고, 상장 뒤 첫 실행이 "상장 시각부터 흐른 시간"만큼 시장을 돌린다. ref_price·anchor = 상장가.
-INSERT OR IGNORE INTO spot_bot_state (id, last_run, ref_price, anchor) VALUES
-  ('GNUSDT', 1795147200000, 10, 10),           -- 2026-11-20 13:00 KST, 10 USDT
-  ('GOUSDT', 1795150800000, 361, 361),         -- 2026-11-20 14:00 KST, 361 USDT
-  ('CUBEUSDT', 1798785180000, 0.333, 0.333),   -- 2027-01-01 15:33 KST, 0.333 USDT
-  ('LOLUSDT', 1798809000000, 0.101, 0.101);    -- 2027-01-01 22:10 KST, 0.101 USDT
+-- 처음 만드는 DB 의 가상 코인들. ⚠ **코인이 하나도 없을 때만** 들어간다(2027-01-01) — 이 파일은 새 테이블이 생길 때마다 운영 DB 에 다시
+-- 적용하는데(CLAUDE.md §5), 그때 상폐해서 지운 코인이 옛 상장가로 되살아나면 안 된다. 상장·상폐는 운영자가 화면에서 한다(§ functions/_coins.ts).
+-- 행의 모양: last_run = 상장 시각(ms — 상장 뒤 첫 실행이 그때부터 흐른 시간만큼 시장을 돌린다), ref_price = anchor = 상장가.
+INSERT INTO spot_bot_state (id, last_run, ref_price, anchor, list_at, list_price)
+  SELECT * FROM (VALUES
+    ('OXUSDT', 0, 1, 1, NULL, NULL),
+    ('EWUSDT', 0, 1, 1, NULL, NULL),
+    ('GNUSDT', 1795147200000, 10, 10, 1795147200000, 10),             -- 2026-11-20 13:00 KST
+    ('GOUSDT', 1795150800000, 361, 361, 1795150800000, 361),          -- 2026-11-20 14:00 KST
+    ('CUBEUSDT', 1798785180000, 0.333, 0.333, 1798785180000, 0.333),  -- 2027-01-01 15:33 KST
+    ('LOLUSDT', 1798809000000, 0.101, 0.101, 1798809000000, 0.101)    -- 2027-01-01 22:10 KST
+  ) WHERE NOT EXISTS (SELECT 1 FROM spot_bot_state);
 
 -- ── 봇 재고(가상 코인별) ──────────────────────────────────────────────
 -- 봇이 유저 상대로 체결하면 현금(users.balance)과 함께 이 재고가 움직인다(functions/api/spot.ts
@@ -659,3 +663,15 @@ CREATE TABLE IF NOT EXISTS crate_stats (
 -- 새 조회는 두 곳을 합쳐 읽는다. prod·로컬 적용 완료.
 -- ALTER TABLE spot_bot_state ADD COLUMN pack_json TEXT;
 -- CREATE TABLE IF NOT EXISTS spot_candle_packs (pair TEXT NOT NULL, interval TEXT NOT NULL, bucket INTEGER NOT NULL, bars TEXT NOT NULL, PRIMARY KEY (pair, interval, bucket));
+
+-- ⚠ 일회성 마이그레이션 (2027-01-01 추가, 화면에서 상장·상폐): spot_bot_state 에 상장·상폐 칸 넷(§ functions/_coins.ts).
+-- ⚠⚠ **코드 배포 전에 먼저 적용해야 한다** — 봇·체결·계정 조회가 모두 이 칸을 읽으므로 없으면 가상 코인 시장과 /api/state 가 멈춘다.
+-- ⚠⚠ **예약 상장 중인 코인이 있으면 list_at 까지 같이 채울 것** — NULL 은 "처음부터 있던 코인"이라 그 자리에서 거래가 열린다.
+-- ALTER TABLE spot_bot_state ADD COLUMN list_at INTEGER;
+-- ALTER TABLE spot_bot_state ADD COLUMN list_price REAL;
+-- ALTER TABLE spot_bot_state ADD COLUMN delist_at INTEGER;
+-- ALTER TABLE spot_bot_state ADD COLUMN settle_price REAL;
+-- UPDATE spot_bot_state SET list_at=1795147200000, list_price=10 WHERE id='GNUSDT';
+-- UPDATE spot_bot_state SET list_at=1795150800000, list_price=361 WHERE id='GOUSDT';
+-- UPDATE spot_bot_state SET list_at=1798785180000, list_price=0.333 WHERE id='CUBEUSDT';
+-- UPDATE spot_bot_state SET list_at=1798809000000, list_price=0.101 WHERE id='LOLUSDT';

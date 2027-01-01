@@ -14,7 +14,8 @@ import {
 } from '@/services/api';
 import type { Candle, Side } from '@/types';
 import { useMarketStore } from '@/store/useMarketStore';
-import { intervalSec } from '@/symbols';
+import { useCoinStore } from '@/store/useCoinStore';
+import { intervalSec, isVirtualSymbol } from '@/symbols';
 
 /**
  * 모의 트레이딩 상태 (서버 권위).
@@ -38,6 +39,8 @@ interface TradingState {
   vipCurve: { baseVolume: number; growth: number; decay: number; minRate: number } | null;
   totalVolume: number;
   totalFees: number;
+  /** 코인 관리 화면(CoinAdmin)을 쓸 수 있는 계정인가 */
+  coinAdmin: boolean;
   positions: ApiPosition[];
   orders: ApiOrder[];
   pendingOrders: ApiPendingOrder[];
@@ -160,6 +163,13 @@ function mergeOrders(fresh: AppState['orders']): AppState['orders'] {
 }
 
 function apply(set: (s: Partial<TradingState>) => void, st: AppState) {
+  // ⚠ 코인 목록을 먼저 — `authed` 가 되어 거래 화면이 처음 그려질 때 이미 알고 있어야 한다(모르면 상장 전 코인을 폴링한다).
+  const first = useCoinStore.getState().at === 0;
+  useCoinStore.getState().feed(st.coins);
+  // 지난번에 보던 가상 코인이 그 사이 사라졌으면(상폐 뒤 기록까지 정리됨) BTC 로 연다 — 보고 있는 중에 사라진 건 안내를 띄운 채 둔다
+  const { at, coins } = useCoinStore.getState();
+  const shown = useMarketStore.getState().symbol;
+  if (first && at && isVirtualSymbol(shown) && !coins.some((c) => c.symbol === shown)) useMarketStore.getState().setSymbol('BTCUSDT');
   const orders = st.ordersPartial ? mergeOrders(st.orders) : st.orders;
   // 증분 조회 커서를 갱신한다 — 다음 폴링뿐 아니라 **주문 액션 응답까지** 이 커서로 증분을 받는다
   // (§ api.ts setOrdersCursor: 액션마다 주문 50행을 다시 읽던 낭비 제거).
@@ -178,6 +188,7 @@ function apply(set: (s: Partial<TradingState>) => void, st: AppState) {
     vipCurve: st.vipCurve ?? null,
     totalVolume: st.totalVolume ?? 0,
     totalFees: st.totalFees ?? 0,
+    coinAdmin: st.coinAdmin ?? false,
     positions: st.positions,
     // ⚠ 증분 응답이면 기존 목록에 합친다(§ api.ts ordersPartial). 서버가 경계를 `>=` 로 잡아 마지막
     // 1건이 중복으로 올 수 있으므로 id 로 거른다 — 같은 밀리초에 두 건이 체결돼도 안 새게 하려는 것.
@@ -367,6 +378,7 @@ export const useTradingStore = create<TradingState>((set, get) => ({
   vipCurve: null,
   totalVolume: 0,
   totalFees: 0,
+  coinAdmin: false,
   positions: [],
   orders: [],
   pendingOrders: [],
@@ -446,6 +458,7 @@ export const useTradingStore = create<TradingState>((set, get) => ({
       vipCurve: null,
       totalVolume: 0,
       totalFees: 0,
+      coinAdmin: false,
       positions: [],
       orders: [],
       pendingOrders: [],

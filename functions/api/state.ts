@@ -1,6 +1,6 @@
-import { type Ctx, bad, json, safe, missingEnv, getSession, loadState, isListed } from '../_shared';
+import { type Ctx, bad, json, safe, missingEnv, getSession, loadState, isVirtualSymbol } from '../_shared';
 import { scanTriggers, accountReads, HEAVY_TICK_FILL_Q } from '../_trading';
-import { loadSpotMarket, latestCandlePlan, runMarketMakerWith, VIRTUAL_PAIRS, type MarketTick } from './spot';
+import { loadSpotMarket, latestCandlePlan, runMarketMakerWith, type MarketTick } from './spot';
 
 /** GET /api/state — 로그인 사용자의 잔고+포지션+주문
  *
@@ -29,15 +29,8 @@ export function onRequestGet({ request, env }: Ctx): Promise<Response> {
 
     const pair = url.searchParams.get('tick');
     if (pair) {
-      // ⚠ 페어는 화이트리스트 검증(§ spot.ts) — 검증 없이 쓰면 임의 문자열로 유령 페어를 만들 수 있다.
-      if (!VIRTUAL_PAIRS.includes(pair)) return bad('알 수 없는 페어');
-      // 상장 전(§ _shared VIRTUAL_LISTINGS) — 클라는 카운트다운 동안 이 폴링을 돌리지 않지만(useSpotPoll), 시계가 몇 초 어긋난
-      // 클라가 일찍 보내면 시장 없이 빈 값을 준다(봇·캔들 D1 0). 계정 상태를 원하면 그건 평소처럼.
-      if (!isListed(pair)) {
-        const wantState = url.searchParams.get('state') === '1';
-        const state = wantState ? await scanTriggers(env, sess.uid).then((scan) => loadState(env, sess.uid, scan.prices, since, scan.fresh)) : null;
-        return json({ market: { book: { bids: [], asks: [] }, trades: [] }, candles: [], state, mark: null });
-      }
+      // 이름 모양만 본다 — 그런 코인이 있는지·열려 있는지는 아래에서 읽는 행이 정한다(§ spot.ts runMarketMakerWith, 행이 없으면 아무것도 안 쓴다).
+      if (!isVirtualSymbol(pair)) return bad('알 수 없는 페어');
       const interval = url.searchParams.get('interval') || '1m';
       const bars = Math.min(1000, Math.max(1, Number(url.searchParams.get('bars')) || 2));
       const wantState = url.searchParams.get('state') === '1';
@@ -59,6 +52,14 @@ export function onRequestGet({ request, env }: Ctx): Promise<Response> {
       }
       const tickCtx = tick?.ctx;
       const pre = tick?.extra ?? null;
+      // 상장 전·상폐된 코인(§ _coins.ts) — 시장 없이 계정 상태만. 클라는 그동안 이 폴링을 돌리지 않지만(useSpotPoll), 경계에 걸친 요청과
+      // 시계가 어긋난 기기가 여기로 온다. 상폐 직후라면 이 평가가 내 포지션을 정산한다.
+      if (tick && !tick.open) {
+        const got = acct && pre ? acct.parse(pre.slice(plan.stmts.length)) : null;
+        const scan = acct ? await scanTriggers(env, sess.uid, undefined, { q: HEAVY_TICK_FILL_Q }, undefined, { pre: got?.scan }) : null;
+        const state = scan ? await loadState(env, sess.uid, scan.prices, since, scan.fresh, got?.head) : null;
+        return json({ market: { book: { bids: [], asks: [] }, trades: [] }, candles: [], state, mark: null });
+      }
       // ⚠ 봇 틱이 이미 읽은 것을 아래 셋이 그대로 물려받는다(§ spot.ts TickCtx) — 호가창(사다리·테이프·
       // 대기주문) · 차트 마지막 봉(live)과 아직 테이블로 안 넘어간 1분봉(pack) · OX 체결가(ref). 넘기지 않으면 같은 상태 행을 세 번 읽는다.
       const [market, candles, state] = await Promise.all([

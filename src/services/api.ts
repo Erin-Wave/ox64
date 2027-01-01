@@ -2,6 +2,7 @@
 // 잔고/체결/손익은 서버가 계산하므로 프론트는 요청·표시만 담당한다.
 
 import type { Candle, Side } from '@/types';
+import type { CoinList } from '@/store/useCoinStore';
 
 export interface ApiPosition {
   id: string;
@@ -23,7 +24,8 @@ export interface ApiOrder {
   price: number;
   size: number;
   leverage: number;
-  kind: 'open' | 'close' | 'liquidation' | 'convert'; // convert = USDT↔원화 환전 기록(symbol USDTKRW, price=환율, size=USDT)
+  // convert = USDT↔원화 환전 기록(symbol USDTKRW, price=환율, size=USDT) · delist = 가상 코인 상폐 때의 정산(price=정산가)
+  kind: 'open' | 'close' | 'liquidation' | 'convert' | 'delist';
   pnl: number | null;
   createdAt: number;
 }
@@ -90,6 +92,10 @@ export interface AppState {
   // 보유/미체결 심볼의 서버 마크가격 맵 — 클라가 서버와 동일 시세로 청산가/평가자산을 즉시 계산하게 한다
   // (OX 를 보고 있지 않아도 그 포지션 청산가가 계산되고, 진입 직후 청산가가 바로 표시됨).
   markPrices?: Record<string, number>;
+  /** 가상 코인 목록(상장·상폐 일정 포함, § store/useCoinStore.ts). null = 서버가 못 읽었다(가진 목록을 그대로 쓴다). */
+  coins?: CoinList | null;
+  /** 코인 관리 화면을 쓸 수 있는 계정인가(서버 비밀값 COIN_ADMINS) — 메뉴를 보일지 정할 뿐, 권한은 서버가 요청마다 다시 본다. */
+  coinAdmin?: boolean;
   /** 시장가가 요청 수량을 다 못 채웠을 때의 안내(호가 물량 부족·증거금 한도) — 에러가 아니다(체결된 만큼은 반영됐다). 주문 응답에만 온다. */
   notice?: string;
 }
@@ -102,6 +108,29 @@ export interface LeaderRow {
   isMe: boolean;
   vipTier: number;
 }
+
+/** 코인 관리 화면의 한 줄(§ functions/api/coins.ts). */
+export interface CoinAdminRow {
+  symbol: string;
+  price: number;
+  listAt: number | null;
+  listPrice: number | null;
+  delistAt: number | null;
+  settlePrice: number | null;
+  positions: number;
+  orders: number;
+}
+export interface CoinAdminState {
+  max: number; // 동시에 둘 수 있는 가상 코인 수
+  rows: CoinAdminRow[];
+  coins: CoinList | null;
+}
+/** 시각(ms)을 안 주면 지금 바로. */
+export type CoinAction =
+  | { action: 'list'; name: string; price: number; at?: number }
+  | { action: 'unlist'; symbol: string }
+  | { action: 'delist'; symbol: string; at?: number }
+  | { action: 'undelist'; symbol: string };
 
 /** 거래소가 수수료로 벌어들인 총액(봇/유저 분리) — /api/leaderboard 가 함께 내려준다. */
 export interface FeeRevenue {
@@ -282,6 +311,9 @@ export const api = {
   /** USDT ↔ 원화 지갑 환전(수수료 0, 환율은 서버가 빗썸에서 받는다 — 여기서 보내지 않는다). */
   convert: (from: 'USDT' | 'KRW', amount: number) =>
     req<AppState>('/convert', { method: 'POST', body: JSON.stringify({ from, amount, ordersSince: ordersCursor }) }),
+  /** 가상 코인 상장·상폐(운영자 계정만) — 응답은 언제나 바뀐 뒤의 전체 상태. */
+  coins: () => req<CoinAdminState>('/coins'),
+  coinAction: (a: CoinAction) => req<CoinAdminState>('/coins', { method: 'POST', body: JSON.stringify(a) }),
   leaderboard: () => req<{ leaderboard: LeaderRow[]; revenue: FeeRevenue }>('/leaderboard'),
   spotState: (pair: string) => req<SpotState>(`/spot?pair=${encodeURIComponent(pair)}`),
   /** ⚠ **통합 폴링**(§ functions/api/state.ts `?tick=`) — 호가·체결·캔들(+선택적으로 계정 상태)을

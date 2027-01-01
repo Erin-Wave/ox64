@@ -1,8 +1,9 @@
 // 접속자 없이도 돌아가야 하는 백그라운드 작업 전용 Cron Worker — 메인 ox64 Pages 프로젝트와
 // 별도로 배포된다(cron/wrangler.toml 참고). 매 1분 두 가지를 차례로 돌린다(DO 요청 둘 — § MarketClock):
 //   (1) runMarketMakerBursts() — 가상 코인 마켓메이커 봇, 아무도 안 켜놔도 가격/거래량이 계속 살아있게
-//   (2) sweepTriggers()        — 전 유저의 강제청산·지정가·SL/TP·조건부(무한 반복 포함) 평가.
+//   (2) sweepTriggers()        — 전 유저의 강제청산·상폐 정산·지정가·SL/TP·조건부(무한 반복 포함) 평가.
 //                                접속(폴링) 때 도는 checkTriggers 와 같은 함수를 공유한다.
+//       + cleanupDelisted()    — 상폐된 가상 코인의 차트 기록을 분마다 조금씩 지운다(할 게 없으면 D1 0).
 // 같은 D1(ox64) 을 바인딩해서 메인 앱과 데이터를 공유한다.
 //
 // ⚠⚠⚠ **실제 일은 cron 이 아니라 Durable Object(`MarketClock`) 안에서 돈다**(2026-10-01). cron(scheduled)
@@ -20,6 +21,7 @@
 import { sweepTriggers, rangeOfPath } from '../functions/_trading';
 import type { PriceRanges } from '../functions/_trading';
 import { runMarketMakerBursts } from '../functions/api/spot';
+import { cleanupDelisted } from '../functions/_coins';
 import type { Env as TradingEnv, D1Database } from '../functions/_shared';
 
 interface DurableObjectStubLike {
@@ -175,6 +177,13 @@ async function runBurst(env: Env): Promise<BurstOut> {
  * 경로의 최저/최고**로 그 구간을 한 번에 판정한다(§ _trading.ts runTriggers ranges — 점 몇 개를 찍는 것보다 정확하다). */
 async function runSweep(env: Env, burst: BurstOut): Promise<TickResult> {
   const r = await sweepTriggers(env as unknown as TradingEnv, undefined, burst.ranges, burst.seed);
+  // 상폐된 코인의 기록 정리(§ functions/_coins.ts) — 평가(돈)가 끝난 뒤에, 실패해도 평가 결과에 영향이 없게.
+  try {
+    const did = await cleanupDelisted(env as unknown as TradingEnv);
+    if (did) console.log(`[ox64-clock] 상폐 정리: ${did}`);
+  } catch (e) {
+    console.error('[ox64-clock] 상폐 정리 실패:', e instanceof Error ? e.message : e);
+  }
   return { sweep: { checked: r.checked, liquidated: r.liquidated } };
 }
 

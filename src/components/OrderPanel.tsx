@@ -9,7 +9,7 @@ import { useSettingsStore } from '@/store/useSettingsStore';
 import { useTradingStore } from '@/store/useTradingStore';
 import { fmtMoney, fmtMoneyShort, fmtNumInput, unfmtNum, fmtFeeRate, fmtQtyShort, fmtQty, fmtPct } from '@/format';
 import { baseOf, isVirtualSymbol, quoteOf, USDT_KRW } from '@/symbols';
-import { ListingCountdownText, useListing } from '@/components/Listing';
+import { ListingCountdownText, useCoinPhase } from '@/components/Listing';
 import { confirmFarLimit } from '@/limitGuard';
 import type { Side } from '@/types';
 
@@ -188,7 +188,8 @@ export default function OrderPanel({ mobileBarSlot = null }: { mobileBarSlot?: H
   const pendingCount = useTradingStore((s) => s.pendingOrders.length);
   const precisions = useMarketStore((s) => s.precisions);
   const virtual = isVirtualSymbol(symbol);
-  const listing = useListing(symbol); // 상장 예정 코인이면 주문을 막는다(§ submit)
+  const phase = useCoinPhase(symbol);
+  const noTrade = phase === 'scheduled' || phase === 'delisted'; // 상장 전·상폐된 가상 코인이면 주문을 막는다(§ submit)
   const tickDp = precisionOf(precisions, symbol); // 이 코인의 호가 소수 자릿수(실제 코인은 바이낸스 tickSize, 가상은 가격에서 파생)
   // 남은 대기 주문 자리 — 보유 포지션이 있으면 반대 주문 다리 하나가 청산 줄 + 진입 줄로 쪼개질 수 있어 1자리 남긴다(서버와 같은 규칙).
   const slots = MAX_OPEN - pendingCount - (positions.some((p) => p.symbol === symbol) ? 1 : 0);
@@ -215,7 +216,7 @@ export default function OrderPanel({ mobileBarSlot = null }: { mobileBarSlot?: H
   // ⚠ 앞 주문이 처리 중이어도(`busy`) 버리지 않는다 — 스토어가 줄을 세워 차례로 보낸다(§ useTradingStore enqueue).
   // 예전엔 여기서 `busy` 면 return 해서 F9·버튼 연타가 두세 번에 한 번씩 씹혔다. 인자는 **지금** 값으로 만든다.
   const submit = (side: Side) => {
-    if (listing.pending) return; // 상장 전(§ components/Listing.tsx) — 서버도 거부한다. F9/F10 도 여기서 멈춘다
+    if (noTrade) return; // 상장 전·상폐됨(§ components/Listing.tsx) — 서버도 거부한다. F9/F10 도 여기서 멈춘다
     const sz = orderSize; // ⚠ Easy 모드는 슬라이더 비중에서 바로(§ orderSize)
     if (!sz || sz <= 0) return;
     if (effectiveTab === 'conditional') {
@@ -398,8 +399,14 @@ export default function OrderPanel({ mobileBarSlot = null }: { mobileBarSlot?: H
   );
   const listingBox = (cls: string) => (
     <div className={`rounded-md border border-border bg-panel2 text-center text-sm font-bold text-muted ${cls}`}>
-      상장까지 <ListingCountdownText symbol={symbol} className="text-text" />
-      <div className="mt-0.5 text-[10px] font-normal">상장 후 주문할 수 있습니다</div>
+      {phase === 'delisted' ? (
+        '상장 폐지된 코인입니다'
+      ) : (
+        <>
+          상장까지 <ListingCountdownText symbol={symbol} className="text-text" />
+          <div className="mt-0.5 text-[10px] font-normal">상장 후 주문할 수 있습니다</div>
+        </>
+      )}
     </div>
   );
   const mobileBar = useBar
@@ -442,7 +449,7 @@ export default function OrderPanel({ mobileBarSlot = null }: { mobileBarSlot?: H
               </div>
             )}
           </div>
-          {listing.pending ? listingBox('py-1.5') : tradeButtons}
+          {noTrade ? listingBox('py-1.5') : tradeButtons}
         </div>,
         mobileBarSlot,
       )
@@ -902,7 +909,7 @@ export default function OrderPanel({ mobileBarSlot = null }: { mobileBarSlot?: H
         <div className="order-submit sticky bottom-0 mt-auto space-y-2 bg-panel">
           {error && <p role="alert" className="rounded-md bg-downDim px-2.5 py-1.5 text-xs text-down">{error}</p>}
           {notice && <p role="status" className="rounded-md border border-border bg-panel2 px-2.5 py-1.5 text-xs text-text">{notice}</p>}
-          {listing.pending ? listingBox('py-2') : tradeButtons}
+          {noTrade ? listingBox('py-2') : tradeButtons}
         </div>
       )}
     </div>

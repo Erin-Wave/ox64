@@ -1,5 +1,5 @@
-import { ArrowRightLeft, ChartCandlestick, ChevronDown, ChevronRight, LogOut, Menu, RotateCw, Settings2, Trophy, Wallet, X } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { ArrowRightLeft, ChartCandlestick, ChevronDown, ChevronRight, Coins, LogOut, Menu, RotateCw, Settings2, Trophy, Wallet, X } from 'lucide-react';
+import { lazy, Suspense, useEffect, useState } from 'react';
 import { useMarketStore, selectLastPrice, selectLastTakerSide, precisionOf } from '@/store/useMarketStore';
 import { useTradingStore } from '@/store/useTradingStore';
 import { fmtKrw, fmtQty, fmtQtyShort, fmtPct, fmtMoneyShort, fmtPrice, fmtPriceShort, fmtUsd, fmtUsdShort } from '@/format';
@@ -10,6 +10,8 @@ import Logo from './Logo';
 import VipBadge from './VipBadge';
 import { useEquity } from '@/hooks/useEquity';
 import { useDayStats } from '@/hooks/useDayStats';
+
+const CoinAdmin = lazy(() => import('./CoinAdmin')); // 운영자만 쓰는 화면 — 다른 사람은 내려받지 않는다
 
 export default function Header({
   onOpenRank,
@@ -42,6 +44,8 @@ export default function Header({
     vipNextAt == null ? 1 : Math.min(1, Math.max(0, (totalVolume - vipFrom) / Math.max(1, vipNextAt - vipFrom)));
   const [showMenu, setShowMenu] = useState(false);
   const [showConvert, setShowConvert] = useState(false);
+  const [showCoins, setShowCoins] = useState(false);
+  const coinAdmin = useTradingStore((s) => s.coinAdmin);
   const krwBalance = useTradingStore((s) => s.krwBalance);
   const positions = useTradingStore((s) => s.positions);
 
@@ -195,6 +199,7 @@ export default function Header({
                   </button>
                   <button onClick={fromMenu(onOpenRank)}><Trophy /> 랭킹</button>
                   <button onClick={fromMenu(onOpenSettings)}><Settings2 /> 설정</button>
+                  {coinAdmin && <button onClick={fromMenu(() => setShowCoins(true))}><Coins /> 코인 관리</button>}
                   <button onClick={fromMenu(logout)} className="border-t border-border text-muted"><LogOut /> 로그아웃</button>
                 </div>
               </div>
@@ -205,6 +210,11 @@ export default function Header({
           className="hidden md:block" onClick={onOpenVip} />
       </div>
       {showConvert && <ConvertModal onClose={() => setShowConvert(false)} />}
+      {showCoins && coinAdmin && (
+        <Suspense fallback={null}>
+          <CoinAdmin onClose={() => setShowCoins(false)} />
+        </Suspense>
+      )}
     </header>
   );
 }

@@ -3,12 +3,9 @@ import { Bitcoin, ChevronDown, Search, Star, X } from 'lucide-react';
 import { useMarketStore } from '@/store/useMarketStore';
 import {
   SYMBOLS,
-  VIRTUAL_SYMBOLS,
   KRW_SYMBOLS,
   KRW_NAMES,
   isVirtualSymbol,
-  isListedNow,
-  VIRTUAL_LISTINGS,
   quoteOf,
   baseOf,
   pairLabel,
@@ -16,7 +13,8 @@ import {
   CATEGORY_ORDER,
   type SymbolCategory,
 } from '@/symbols';
-import { ListingCountdownText } from '@/components/Listing';
+import { DelistBadge, ListingCountdownText } from '@/components/Listing';
+import { coinPhase, useCoinStore } from '@/store/useCoinStore';
 import { api } from '@/services/api';
 import { fetchBithumb24h } from '@/services/bithumb';
 
@@ -36,7 +34,7 @@ const FILTERS: { key: Filter; label: string }[] = [
   { key: 'KRW', label: 'KRW' },
   { key: 'VIRTUAL', label: '가상' },
 ];
-const ALL_SYMBOLS: string[] = [...SYMBOLS, ...KRW_SYMBOLS, ...VIRTUAL_SYMBOLS];
+const REAL_SYMBOLS: string[] = [...SYMBOLS, ...KRW_SYMBOLS];
 /** 분류 순위(USDT → KRW → 가상) — 이름·가격 정렬은 분류끼리 묶은 뒤 그 안에서 정렬한다. */
 const catRank = (s: string) => CATEGORY_ORDER.indexOf(categoryOf(s));
 
@@ -58,12 +56,12 @@ function saveFilter(f: Filter) {
   }
 }
 
-// 관심(★) 심볼 — 이 브라우저에만 기억한다(서버·D1 과 무관). 모르는 심볼(목록에서 빠진 코인)은 버린다.
+// 관심(★) 심볼 — 이 브라우저에만 기억한다(서버·D1 과 무관). 목록에 없는 코인은 안 보일 뿐 지우지 않는다(가상 코인은 상장·상폐로 들고 난다).
 const FAV_KEY = 'ox64_symbol_favs_v1';
 function loadFavs(): string[] {
   try {
     const v = JSON.parse(localStorage.getItem(FAV_KEY) || '[]');
-    return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string' && ALL_SYMBOLS.includes(x)) : [];
+    return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [];
   } catch {
     return [];
   }
@@ -100,6 +98,7 @@ function matches(s: string, q: string): boolean {
 export default function SymbolSelect() {
   const symbol = useMarketStore((s) => s.symbol);
   const setSymbol = useMarketStore((s) => s.setSymbol);
+  const coins = useCoinStore((s) => s.coins);
   const [open, setOpen] = useState(false);
   const [stats, setStats] = useState<Record<string, Stat>>({});
   const [virtualStats, setVirtualStats] = useState<Record<string, Stat>>({});
@@ -222,7 +221,9 @@ export default function SymbolSelect() {
   const statOf = (s: string): Stat | undefined =>
     isVirtualSymbol(s) ? virtualStats[s] : quoteOf(s) === 'KRW' ? krwStats[s] : stats[s];
 
-  const visible = ALL_SYMBOLS.filter(
+  // 상폐된 코인은 목록에서 빠진다 — 지금 보고 있는 것만 남긴다(왜 멈췄는지 알 수 있게).
+  const virtuals = coins.map((c) => c.symbol).filter((s) => s === symbol || coinPhase(s) !== 'delisted');
+  const visible = [...REAL_SYMBOLS, ...virtuals].filter(
     (s) => (filter === 'ALL' || (filter === 'FAV' ? favs.includes(s) : categoryOf(s) === filter)) && matches(s, query),
   );
   const sorted = visible.sort((a, b) => {
@@ -343,6 +344,7 @@ export default function SymbolSelect() {
               {sorted.map((s, i) => {
                 const st = statOf(s);
                 const virtual = isVirtualSymbol(s);
+                const phase = coinPhase(s);
                 const krw = quoteOf(s) === 'KRW';
                 const up = st ? st.changePct >= 0 : true;
                 const fav = favs.includes(s);
@@ -366,9 +368,12 @@ export default function SymbolSelect() {
                       <span className="flex min-w-0 items-center gap-1.5 whitespace-nowrap font-semibold text-text">
                         {pairLabel(s)}
                         {virtual && <span className="rounded bg-accent/20 px-1 py-0.5 text-[9px] font-bold text-accent">가상</span>}
+                        {virtual && <DelistBadge symbol={s} />}
                         {krw && KRW_NAMES[s] && <span className="truncate text-[10px] font-normal text-muted">{KRW_NAMES[s]}</span>}
                       </span>
-                      {VIRTUAL_LISTINGS[s] && !isListedNow(s) ? (
+                      {phase === 'delisted' ? (
+                        <span className="shrink-0 text-xs text-muted">상장 폐지</span>
+                      ) : phase === 'scheduled' ? (
                         // 상장 예정 — 가격 대신 남은 시간(OKX 식). 줄이 다시 그려질 때 시각이 지났으면 평소 표시로 바뀐다.
                         <span className="flex shrink-0 items-center gap-2.5">
                           <span className="rounded bg-[#f0b90b]/15 px-1 py-0.5 text-[9px] font-bold text-[#f0b90b]">상장 예정</span>

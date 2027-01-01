@@ -38,7 +38,7 @@ import { useChartStore, type IndicatorConfig, type ChartColorScheme } from '@/st
 import { useSettingsStore } from '@/store/useSettingsStore';
 import { useTradingStore } from '@/store/useTradingStore';
 import { intervalSec, KST_OFFSET, isVirtualSymbol, quoteOf, pairLabel } from '@/symbols';
-import { ListingOverlay } from '@/components/Listing';
+import { DelistNotice, ListingOverlay } from '@/components/Listing';
 import { bithumbKlineStream, bithumbSupports, fetchBithumbKlines } from '@/services/bithumb';
 import { fmtPrice, fmtPriceShort, fmtQtyShort, virtualPrecision } from '@/format';
 import Clock from '@/components/Clock';
@@ -1403,7 +1403,7 @@ export default function Chart() {
         position: (buy ? 'belowBar' : 'aboveBar') as SeriesMarker<Time>['position'],
         color: liquidation ? '#ff9800' : buy ? '#00c076' : '#f6465d',
         shape: (buy ? 'arrowUp' : 'arrowDown') as SeriesMarker<Time>['shape'],
-        text: liquidation ? 'L' : o.kind === 'close' ? 'C' : buy ? 'B' : 'S',
+        text: liquidation ? 'L' : o.kind === 'open' ? (buy ? 'B' : 'S') : 'C',
       });
     }
     markers.sort((a, b) => (a.time as number) - (b.time as number));
@@ -1843,6 +1843,7 @@ export default function Chart() {
       </div>
 
       {/* 차트 영역 */}
+      <DelistNotice symbol={symbol} />
       <div className="relative flex-1">
         {/* OHLCV 레전드 — 틀은 늘 두고(높이를 재서 캔들 위 여백을 맞춘다, fitTopMargin) 내용만 조건부 */}
         <div ref={legendRef} className="pointer-events-none absolute left-2 right-[5.5rem] top-1.5 z-10 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] leading-tight lg:left-3 lg:gap-x-3 lg:text-xs">
@@ -1978,7 +1979,7 @@ export default function Chart() {
           </button>
         )}
         <div ref={containerRef} className="absolute inset-0 overflow-hidden md:rounded-b-xl" />
-        {/* 상장 예정 코인 — 차트 자리에 카운트다운(§ components/Listing.tsx). 상장 전엔 봉이 없다. */}
+        {/* 상장 전 카운트다운 · 상폐 안내(§ components/Listing.tsx) — 둘 다 그릴 봉이 없다. */}
         <ListingOverlay symbol={symbol} />
       </div>
     </div>

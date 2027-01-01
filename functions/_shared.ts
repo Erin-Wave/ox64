@@ -4,6 +4,7 @@
 
 // ⚠ `_budget.ts` 는 이 파일에서 **타입만** import 한다(런타임 순환 없음, 그쪽 todayKst 사본 주석 참고).
 import { meterStmt, rowsForFill } from './_budget';
+import { coinOpenGuardStmt, coinsForClient, ensureCoins, isCoinAdmin } from './_coins';
 
 // 최소 D1 타입 (workers-types 의존 없이 배포 가능하게 직접 선언)
 export interface D1Result<T = unknown> {
@@ -26,6 +27,7 @@ export interface D1Database {
 export interface Env {
   DB: D1Database;
   SESSION_SECRET: string;
+  COIN_ADMINS?: string; // 코인 관리(상장·상폐) 계정 id 들(§ _coins.ts isCoinAdmin) — 없으면 아무도 못 한다
 }
 
 export interface Ctx {
@@ -72,36 +74,13 @@ export const sizeEps = (size: number) => Math.max(1e-9, Math.abs(size) * 1e-12);
 // OX/USDT 유동성 공급용 예약 봇 유저(schema.sql 에서 시딩) — 랭킹/통계에서 제외해야 함.
 export const BOT_USER_IDS = ['bot-mm-1', 'bot-mm-2'] as const;
 
-// 외부 시세 없는 가상 심볼(서버측 사본 — functions/ 는 src/symbols.ts 를 import 할 수 없어
-// intervalSecFromCode 와 같은 이유로 값만 독립 보관). OXUSDT 는 레버리지 롱/숏도 다른 38종과
-// 완전히 동일하게 order.ts 를 타지만, 체결가만 OKX/Coinbase 대신 봇이 만든 내부가격을 쓴다.
-const VIRTUAL_SYMBOLS = ['OXUSDT', 'EWUSDT', 'GNUSDT', 'GOUSDT', 'CUBEUSDT', 'LOLUSDT'] as const;
+/** 외부 시세 없는 가상 코인인가 — 체결가를 OKX/Coinbase 대신 봇이 만든다. 레버리지 롱/숏은 실제 코인과 똑같이 order.ts 를 탄다.
+ * ⚠ **이름의 모양으로만** 가른다(2027-01-01): 'USDT' 로 끝나고 실제 코인 38종(USDT_SYMBOLS)이 아니면 가상이다. 목록은 DB 에 있고
+ * 운영자가 화면에서 늘리고 줄이므로(§ _coins.ts), 목록으로 판정하면 캐시가 낡은 isolate 가 새 코인을 실제 코인으로 보고 거래소에서 시세를
+ * 찾거나, 상폐된 코인의 포지션을 잃어버린다. "그 코인이 있는가·열려 있는가"는 따로 묻는다(entryRefusal · 행의 list_at/delist_at).
+ * 클라 src/symbols.ts isVirtualSymbol 과 같은 규칙이어야 한다. */
 export function isVirtualSymbol(s: string): boolean {
-  return (VIRTUAL_SYMBOLS as readonly string[]).includes(s);
-}
-
-// ── 가상 코인 상장 예정(2026-11-20) ─────────────────────────────────────────────
-// 목록엔 미리 보이고 이 시각이 되면 저절로 거래가 열린다(OKX 식 상장 카운트다운 — 클라 src/symbols.ts VIRTUAL_LISTINGS 와
-// **같은 값**이어야 한다). 상장 전엔: 주문 접수 거부(order.ts), 봇·캔들·호가 조회는 아무것도 하지 않는다(spot.ts·state.ts·cron) —
-// D1 쓰기·쿼리 0. 시각이 되면 첫 폴링(보는 사람이 있으면 1초 안)이나 다음 cron(1분 안)이 상장가에서 시장을 시작한다.
-// 상장가는 D1 `spot_bot_state` 시작가 행(ref_price·anchor, last_run = 상장 시각)에 들어간다 — 여기의 price 는 표시·확인용.
-// 여기 없는 가상 코인은 이미 상장된 것이다. 상장이 끝난 항목은 지워도 된다(지우면 그냥 "상장됨").
-export const VIRTUAL_LISTINGS: Record<string, { at: number; price: number }> = {
-  GNUSDT: { at: Date.parse('2026-11-20T13:00:00+09:00'), price: 10 },
-  GOUSDT: { at: Date.parse('2026-11-20T14:00:00+09:00'), price: 361 },
-  CUBEUSDT: { at: Date.parse('2027-01-01T15:33:00+09:00'), price: 0.333 },
-  LOLUSDT: { at: Date.parse('2027-01-01T22:10:00+09:00'), price: 0.101 },
-};
-/** 지금 거래할 수 있는가 — 상장 예정이 없거나 그 시각이 지났으면 true. */
-export function isListed(symbol: string, now = Date.now()): boolean {
-  const l = VIRTUAL_LISTINGS[symbol];
-  return !l || now >= l.at;
-}
-/** 상장 전 주문 거부 문구(한국 시간 표기). */
-export function notListedMsg(symbol: string): string {
-  const l = VIRTUAL_LISTINGS[symbol];
-  const kst = l ? new Date(l.at + 9 * 3600_000).toISOString().slice(0, 16).replace('T', ' ') : '';
-  return `상장 전입니다 — ${kst} (한국 시간)에 거래가 열립니다`;
+  return /^[A-Z0-9]{2,12}USDT$/.test(s) && !(USDT_SYMBOLS as readonly string[]).includes(s);
 }
 
 // ── 원화(KRW) 마켓 — 빗썸(2026-09-24) ─────────────────────────────────────────
@@ -199,7 +178,8 @@ export function todayKst(): string {
 // 존재하지 않는 심볼로도 지정가·조건부를 걸 수 있었다(조건부는 증거금도 안 든다). 평가할 때마다 그 심볼의 시세를
 // OKX → Coinbase → 바이낸스 순으로 **세 번씩 헛되이** 받으러 가므로, 열 개쯤 걸어두면 cron 한 번의 외부 요청·D1
 // 쿼리 한도(50)를 혼자 다 써서 **접속 안 한 모든 유저의 강제청산·SL/TP 가 멈췄다**(감사). src/symbols.ts SYMBOLS 와
-// 같은 목록이어야 한다 — 심볼을 늘릴 땐 두 곳 다(원화는 KRW_SYMBOLS 두 곳, 가상은 VIRTUAL_SYMBOLS).
+// 같은 목록이어야 한다 — 심볼을 늘릴 땐 두 곳 다(원화는 KRW_SYMBOLS 두 곳). 가상 코인은 이름 모양만 여기서 보고, 정말 있는
+// 코인인지는 주문을 받을 때 DB 목록으로 확인한다(§ _coins.ts entryRefusal — order.ts 맨 앞).
 // 원화 쪽도 화이트리스트라 `USDTKRW`(환율 키)가 거래 심볼로 들어오지 않는다.
 const USDT_SYMBOLS = [
   'BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'XRPUSDT', 'BNBUSDT', 'DOGEUSDT', 'ADAUSDT', 'AVAXUSDT',
@@ -495,15 +475,13 @@ export function toUsdtValue(symbol: string, amount: number): number {
 
 // OX/USDT 는 외부 거래소에 없으므로 봇(runMarketMaker, functions/api/spot.ts)이 랜덤워크로
 // 유지하는 내부 기준가를 그대로 체결가로 쓴다. D1 읽기라 외부 HTTP 처럼 실패할 일이 거의 없다.
+// 행이 없으면 그런 코인이 없는 것이다(§ _coins.ts) — 값을 지어내지 않는다(예전엔 1 로 답했다).
 async function getVirtualPrice(env: Env, pair: string): Promise<number> {
   const state = await env.DB.prepare('SELECT ref_price FROM spot_bot_state WHERE id = ?')
     .bind(pair)
     .first<{ ref_price: number }>();
-  if (state?.ref_price) return state.ref_price;
-  const lastTrade = await env.DB.prepare('SELECT price FROM spot_trades WHERE pair = ? ORDER BY created_at DESC LIMIT 1')
-    .bind(pair)
-    .first<{ price: number }>();
-  return lastTrade?.price ?? 1;
+  if (!state?.ref_price) throw new Error('없는 코인');
+  return state.ref_price;
 }
 
 export async function fetchPrice(env: Env, symbol: string): Promise<number> {
@@ -723,7 +701,7 @@ export async function guardedBatchResults(env: Env, stmts: D1PreparedStatement[]
 //   ① 늘리기는 `positionAddStmts` — SQL 이 **상대값**으로 합치고 없을 때만 새로 연다(한 트랜잭션).
 //   ② 줄이기·지우기는 `positionClaimStmt`(읽은 값 그대로일 때만 바뀌는 선점) + 가드 + 정산을 **한 batch** 로(`claimThenSettle`).
 
-/** 체결분을 같은 심볼·방향 포지션에 **합치거나**(물타기) 없으면 **새로 연다** — 문장 3개(합치기·새로 열기·원웨이 가드), 읽어 둔 포지션에 기대지 않는다.
+/** 체결분을 같은 심볼·방향 포지션에 **합치거나**(물타기) 없으면 **새로 연다** — 문장 3개(합치기·새로 열기·원웨이 가드, 가상 코인은 +1), 읽어 둔 포지션에 기대지 않는다.
  * ① 가장 오래된 같은 방향 포지션에 상대값으로 합친다(SET 의 우변은 전부 갱신 전 값이라 평단 계산이 정확하다).
  * ② 그런 포지션이 없을 때만 새 행을 넣는다. 둘은 같은 batch(=트랜잭션) 안에서 차례로 돌아 다른 요청이 끼지 못한다.
  * 합칠 때 레버리지는 기존 행 값이 그대로 남는다(호출자는 증거금을 그 레버리지로 계산해 넘긴다 — 차감한 금액 그대로).
@@ -775,6 +753,8 @@ export function positionAddStmts(
     env.DB.prepare(
       "SELECT json(CASE WHEN EXISTS (SELECT 1 FROM positions WHERE user_id = ? AND symbol = ? AND side != ?) THEN 'ox64-guard' ELSE '1' END)",
     ).bind(a.uid, a.symbol, a.side),
+    // ⚠⚠ 가상 코인은 **커밋되는 순간 열려 있어야** 한다(§ _coins.ts) — 상폐와 겹친 체결이 정산이 끝난 코인에 포지션을 만들지 않게.
+    ...(isVirtualSymbol(a.symbol) ? [coinOpenGuardStmt(env, a.symbol, a.now)] : []),
   ];
 }
 
@@ -1375,7 +1355,11 @@ export async function loadState(
     ...new Set([...positions.map((p) => p.symbol), ...pending.map((p) => p.symbol), ...conditionals.map((c) => c.symbol)]),
   ];
   const markPrices = marks ?? (heldSymbols.length ? await fetchPrices(env, heldSymbols) : {});
+  // 가상 코인 목록 — 보통은 이 요청의 읽기 batch 가 이미 채웠다(§ _coins.ts coinsStale). 못 읽어도 계정 상태는 보낸다(클라가 가진 목록을 쓴다).
+  await ensureCoins(env).catch((e) => console.error('[coins] 목록 읽기 실패:', e instanceof Error ? e.message : e));
   return {
+    coins: coinsForClient(),
+    coinAdmin: isCoinAdmin(env, uid),
     name: user.name,
     balance: user.balance,
     krwBalance: user.krw_balance ?? 0,
