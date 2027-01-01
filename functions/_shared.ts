@@ -75,7 +75,7 @@ export const BOT_USER_IDS = ['bot-mm-1', 'bot-mm-2'] as const;
 // 외부 시세 없는 가상 심볼(서버측 사본 — functions/ 는 src/symbols.ts 를 import 할 수 없어
 // intervalSecFromCode 와 같은 이유로 값만 독립 보관). OXUSDT 는 레버리지 롱/숏도 다른 38종과
 // 완전히 동일하게 order.ts 를 타지만, 체결가만 OKX/Coinbase 대신 봇이 만든 내부가격을 쓴다.
-const VIRTUAL_SYMBOLS = ['OXUSDT', 'EWUSDT', 'GNUSDT', 'GOUSDT'] as const;
+const VIRTUAL_SYMBOLS = ['OXUSDT', 'EWUSDT', 'GNUSDT', 'GOUSDT', 'CUBEUSDT', 'LOLUSDT'] as const;
 export function isVirtualSymbol(s: string): boolean {
   return (VIRTUAL_SYMBOLS as readonly string[]).includes(s);
 }
@@ -89,6 +89,8 @@ export function isVirtualSymbol(s: string): boolean {
 export const VIRTUAL_LISTINGS: Record<string, { at: number; price: number }> = {
   GNUSDT: { at: Date.parse('2026-11-20T13:00:00+09:00'), price: 10 },
   GOUSDT: { at: Date.parse('2026-11-20T14:00:00+09:00'), price: 361 },
+  CUBEUSDT: { at: Date.parse('2027-01-01T15:33:00+09:00'), price: 0.333 },
+  LOLUSDT: { at: Date.parse('2027-01-01T22:10:00+09:00'), price: 0.101 },
 };
 /** 지금 거래할 수 있는가 — 상장 예정이 없거나 그 시각이 지났으면 true. */
 export function isListed(symbol: string, now = Date.now()): boolean {

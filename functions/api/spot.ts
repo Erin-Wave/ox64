@@ -1356,9 +1356,9 @@ function burstTicks(lastRun: number, budget: number): number {
 // `spot_bot_state` 시작가 행을 하나 만들면 끝이다(§5 마이그레이션). 봇 상태·사다리·캔들·체결·재고가
 // 전부 pair 로 키가 잡혀 있어 그 외에 손댈 곳이 없다.
 // ⚠ 코인 하나가 **아무도 안 볼 때** 드는 D1 쓰기는 하루 ~1,600행(무료 한도의 1.6% — 분마다 상태 행 1, 2026-11-20 전엔
-// 4,800행)이고, cron 실행 하나의 D1 쿼리(무료 50/호출)를 읽기 1 + 커밋 ~3 만큼 쓴다. 4코인까지는 그대로 들어간다
-// (cron/index.ts MM_TICKS_PER_PAIR 주석, _trading.ts CRON_FILL_Q, docs/VIRTUAL_COIN.md "코인을 늘릴 때").
-export const VIRTUAL_PAIRS: readonly string[] = ['OXUSDT', 'EWUSDT', 'GNUSDT', 'GOUSDT'];
+// 4,800행)이고, cron 의 봇 요청에서 D1 호출 1번(커밋 batch)이다. 안전선은 **9종**(2027-01-01 실측 — 가장 바빴던 날이 되풀이돼도
+// 계량기의 새 진입 차단선 아래, docs/VIRTUAL_COIN.md "코인을 늘릴 때").
+export const VIRTUAL_PAIRS: readonly string[] = ['OXUSDT', 'EWUSDT', 'GNUSDT', 'GOUSDT', 'CUBEUSDT', 'LOLUSDT'];
 
 // ⚠ `spot_trades` 보존 기간 — 2026-10-17 부터 아무도 이 테이블에 쓰지 않는다(유저 체결도 테이프로, § userTapeStmt).
 // 남은 옛 행을 치우는 DELETE 만 봇 커밋에 가끔 얹혀 있고, 다 지워진 뒤엔 지울 게 없어 비용 0 이다. 읽는 곳은 기준가 폴백
