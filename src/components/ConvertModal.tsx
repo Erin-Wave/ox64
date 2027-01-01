@@ -1,4 +1,6 @@
 import { useEffect, useState } from 'react';
+import { ArrowRightLeft } from 'lucide-react';
+import TradeDialog from './TradeDialog';
 import { useTradingStore } from '@/store/useTradingStore';
 import { useMarketStore } from '@/store/useMarketStore';
 import { fmtKrw, fmtMoney, fmtMoneyShort, fmtNumInput, unfmtNum } from '@/format';
@@ -92,21 +94,9 @@ export default function ConvertModal({ onClose }: { onClose: () => void }) {
   );
 
   return (
-    <div role="dialog" aria-modal="true" className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" onClick={onClose}>
-      {/* max-h + 스크롤 — 폰 가로처럼 키가 낮으면 제목·닫기·환전 버튼이 화면 밖으로 잘려 닿을 수 없었다 */}
-      <div
-        className="max-h-[90dvh] w-full max-w-sm overflow-y-auto rounded-2xl border border-border bg-panel p-5 shadow-2xl"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="mb-3 flex items-start justify-between gap-2">
-          <div className="min-w-0">
-            <h2 className="text-base font-extrabold text-text">환전</h2>
-            <p className="mt-0.5 text-xs text-muted">원화 마켓(BTC/KRW 등)은 원화 지갑으로 거래합니다 · 수수료 없음</p>
-          </div>
-          <button onClick={onClose} className="shrink-0 rounded-lg px-2 py-1 text-lg leading-none text-muted hover:bg-bg" title="닫기">
-            ×
-          </button>
-        </div>
+    <TradeDialog title="환전" icon={ArrowRightLeft} onClose={onClose} compact>
+      <div className="p-5">
+        <p className="mb-4 text-sm text-muted">원화 마켓은 원화 지갑으로 거래합니다. 환전 수수료는 없습니다.</p>
 
         <div className="mb-3 space-y-1 rounded-xl border border-border bg-bg p-3">
           {walletRow('USDT', balance)}
@@ -126,6 +116,7 @@ export default function ConvertModal({ onClose }: { onClose: () => void }) {
         </div>
         <div className="flex items-center rounded-md bg-panel2 ring-1 ring-border focus-within:ring-elevated">
           <input
+            aria-label="보내는 금액"
             value={fmtNumInput(amount)}
             onChange={(e) => setAmount(unfmtNum(e.target.value))}
             inputMode="decimal"
@@ -170,6 +161,6 @@ export default function ConvertModal({ onClose }: { onClose: () => void }) {
           {busy ? '처리 중…' : `${from} → ${to} 환전`}
         </button>
       </div>
-    </div>
+    </TradeDialog>
   );
 }

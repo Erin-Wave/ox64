@@ -1,6 +1,8 @@
 import { useTradingStore } from '@/store/useTradingStore';
 import { fmtKor, fmtUsd, fmtUsdShort, fmtFeeRate } from '@/format';
 import VipBadge from './VipBadge';
+import { Award } from 'lucide-react';
+import TradeDialog from './TradeDialog';
 
 /**
  * VIP 등급 진행도 모달 — 헤더의 VIP 뱃지를 눌러 연다.
@@ -32,20 +34,11 @@ export default function VipModal({ onClose }: { onClose: () => void }) {
   const remaining = isMax ? 0 : Math.max(0, nextAt - totalVolume);
 
   return (
-    <div role="dialog" aria-modal="true" className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" onClick={onClose}>
-      <div
-        className="max-h-[85vh] w-full max-w-md overflow-y-auto rounded-2xl border border-border bg-panel p-5 shadow-2xl"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="mb-4 flex items-center justify-between">
-          <h2 className="flex items-center gap-2 text-base font-bold text-text">
-            VIP 등급
-            <VipBadge tier={tier} />
-            <span className="text-xs font-medium text-muted">거래 수수료 {pct(feeRate)}</span>
-          </h2>
-          <button onClick={onClose} aria-label="닫기" className="rounded px-2 py-1 text-muted transition hover:text-text">
-            ✕
-          </button>
+    <TradeDialog title="VIP 등급" icon={Award} onClose={onClose}>
+      <div className="p-5">
+        <div className="mb-4 flex items-center gap-2">
+          <VipBadge tier={tier} />
+          <span className="text-sm font-medium">거래 수수료 {pct(feeRate)}</span>
         </div>
 
         <p className="mb-4 text-xs leading-relaxed text-muted">
@@ -141,6 +134,6 @@ export default function VipModal({ onClose }: { onClose: () => void }) {
           </tbody>
         </table>
       </div>
-    </div>
+    </TradeDialog>
   );
 }

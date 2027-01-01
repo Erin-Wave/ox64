@@ -1,8 +1,11 @@
 import { useState } from 'react';
+import { ArrowRight, ChartCandlestick, Eye, EyeOff, Info, LockKeyhole, Moon, Sun, UserRound } from 'lucide-react';
+import { useSettingsStore } from '@/store/useSettingsStore';
 import { useTradingStore } from '@/store/useTradingStore';
 import Logo from './Logo';
+import './Login.css';
 
-/** 이름 + 패스코드 로그인/가입 (OKX 스타일). 처음 쓰는 이름이면 자동 가입된다. */
+/** 로그인과 가입은 같은 요청이다. 처음 쓰는 이름이면 새 계정이 된다. */
 export default function Login() {
   const login = useTradingStore((s) => s.login);
   const busy = useTradingStore((s) => s.busy);
@@ -10,6 +13,10 @@ export default function Login() {
 
   const [name, setName] = useState('');
   const [passcode, setPasscode] = useState('');
+  const [visible, setVisible] = useState(false);
+  const theme = useSettingsStore((s) => s.theme);
+  const setTheme = useSettingsStore((s) => s.setTheme);
+  const light = theme === 'light';
 
   const submit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -18,53 +25,56 @@ export default function Login() {
   };
 
   return (
-    <div className="flex h-screen items-center justify-center bg-bg px-4 text-text">
-      <form
-        onSubmit={submit}
-        className="w-full max-w-sm rounded-2xl border border-border bg-panel p-7 shadow-2xl"
+    <main className="login">
+      <div className="login-art">
+        <img src="/market-night.webp" alt="" draggable={false} />
+        <Logo className="login-logo w-auto text-white" />
+      </div>
+      <button
+        type="button"
+        aria-label={light ? '다크 테마로 전환' : '라이트 테마로 전환'}
+        className="login-theme"
+        onClick={() => setTheme(light ? 'dark' : 'light')}
       >
-        <div className="mb-6 flex flex-col items-center text-center">
-          <Logo className="mb-4 h-9 w-auto text-text" />
-          <h1 className="text-2xl font-extrabold tracking-tight">ox64</h1>
-          <p className="mt-1.5 text-xs leading-relaxed text-muted">
-            이름과 패스코드로 입장하세요.
-            <br />
-            처음 쓰는 이름이면 계정이 새로 만들어집니다.
-          </p>
-        </div>
+        {light ? <Moon size={19} /> : <Sun size={20} />}
+      </button>
+      <div className="login-panel">
+        <form onSubmit={submit}>
+          <div className="login-kicker"><ChartCandlestick size={19} /> MOCK TRADING</div>
+          <h1>모의 거래 시작하기</h1>
+          <p className="login-intro">실시간 시세로 거래하고 친구들과 순위를 겨뤄보세요.</p>
 
-        <label className="mb-1.5 block text-xs font-medium text-muted">이름</label>
-        <input
-          value={name}
-          onChange={(e) => setName(e.target.value)}
-          maxLength={20}
-          autoFocus
-          placeholder="닉네임"
-          className="mb-4 w-full rounded-lg bg-panel2 px-3.5 py-2.5 text-sm text-text outline-none ring-1 ring-border transition placeholder:text-muted/60 focus:ring-accent"
-        />
-
-        <label className="mb-1.5 block text-xs font-medium text-muted">패스코드</label>
-        <input
-          value={passcode}
-          onChange={(e) => setPasscode(e.target.value)}
-          type="password"
-          maxLength={64}
-          placeholder="4자 이상"
-          className="mb-5 w-full rounded-lg bg-panel2 px-3.5 py-2.5 text-sm text-text outline-none ring-1 ring-border transition placeholder:text-muted/60 focus:ring-accent"
-        />
-
-        {error && (
-          <p className="mb-4 rounded-lg bg-downDim px-3 py-2 text-xs text-down">{error}</p>
-        )}
-
-        <button
-          type="submit"
-          disabled={busy || !name.trim() || passcode.length < 4}
-          className="w-full rounded-lg bg-accent py-3 text-sm font-bold text-black transition hover:brightness-110 disabled:opacity-40"
-        >
-          {busy ? '입장 중…' : '입장'}
-        </button>
-      </form>
-    </div>
+          <label htmlFor="nickname">닉네임</label>
+          <div className="login-field">
+            <UserRound size={19} aria-hidden />
+            <input
+              id="nickname" name="username" autoComplete="username"
+              value={name} onChange={(e) => setName(e.target.value)}
+              required pattern=".*\S.*" maxLength={20} autoCapitalize="none" spellCheck={false}
+              placeholder="닉네임을 입력하세요"
+            />
+          </div>
+          <label htmlFor="passcode">패스코드</label>
+          <div className="login-field">
+            <LockKeyhole size={18} aria-hidden />
+            <input
+              id="passcode" name="password" autoComplete="current-password"
+              value={passcode} onChange={(e) => setPasscode(e.target.value)}
+              type={visible ? 'text' : 'password'} required minLength={4} maxLength={64}
+              placeholder="4자 이상 입력하세요"
+            />
+            <button type="button" aria-label={visible ? '패스코드 숨기기' : '패스코드 보기'}
+              onClick={() => setVisible((v) => !v)} className="grid h-full w-12 shrink-0 place-items-center hover:text-text">
+              {visible ? <EyeOff size={19} /> : <Eye size={19} />}
+            </button>
+          </div>
+          {error && <p role="alert" className="mt-3 rounded-lg bg-downDim px-3 py-2 text-sm text-down">{error}</p>}
+          <button type="submit" disabled={busy} className="login-submit">
+            {busy ? '입장 중…' : '입장하기'} <ArrowRight size={19} />
+          </button>
+          <p className="login-note"><Info size={15} /> 처음 쓰는 닉네임이면 자동으로 가입됩니다.</p>
+        </form>
+      </div>
+    </main>
   );
 }

@@ -1,0 +1,450 @@
+/* 트레이딩 전용. 숫자와 영문은 기존 Proxima Nova, 한글은 로컬 웹폰트를 먼저 쓴다. */
+@font-face {
+  font-family: Pretendard;
+  font-weight: 400;
+  font-display: swap;
+  src: url('/fonts/Pretendard-Regular.subset.woff2') format('woff2');
+}
+@font-face {
+  font-family: Pretendard;
+  font-weight: 700;
+  font-display: swap;
+  src: url('/fonts/Pretendard-Bold.subset.woff2') format('woff2');
+}
+html.trading {
+  color-scheme: dark;
+  --color-on-accent: 4 25 23;
+}
+html.trading[data-theme='dark'] {
+  --color-bg: 9 14 20;
+  --color-panel: 16 23 32;
+  --color-panel2: 24 33 45;
+  --color-elevated: 35 47 63;
+  --color-border: 43 55 70;
+  --color-muted: 152 168 187;
+  --color-text: 239 244 250;
+  --color-accent: 82 241 183;
+  --color-up: 45 222 161;
+  --color-down: 255 105 126;
+  --color-upDim: 16 60 53;
+  --color-downDim: 64 33 46;
+}
+html.trading[data-theme='light'] {
+  color-scheme: light;
+  --color-bg: 241 245 249;
+  --color-panel: 255 255 255;
+  --color-panel2: 241 245 249;
+  --color-elevated: 225 232 239;
+  --color-border: 210 220 230;
+  --color-muted: 86 103 124;
+  --color-text: 18 29 43;
+  --color-accent: 0 119 91;
+  --color-on-accent: 255 255 255;
+  --color-up: 0 123 85;
+  --color-down: 202 42 71;
+}
+.trading body, .trading .font-mono {
+  font-family: 'Proxima Nova', Pretendard, 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif;
+}
+.trading * {
+  scrollbar-color: rgb(var(--color-muted) / .3) transparent;
+  -webkit-tap-highlight-color: transparent;
+}
+.trading :is(button, a, select, input[type='range'], input[type='checkbox']):focus-visible {
+  outline: 2px solid rgb(var(--color-accent));
+  outline-offset: -2px;
+}
+.trading button { touch-action: manipulation; }
+.trading input[type='checkbox'] { accent-color: rgb(var(--color-accent)); }
+.trading .lucide { flex: none; stroke-width: 1.8; }
+.trading ::selection { background: rgb(var(--color-accent) / .25); }
+@media (pointer: coarse) {
+  .trading input:not([type='range'], [type='checkbox']), .trading select { font-size: max(1rem, 16px); }
+}
+
+/* 자산과 주시 중인 시장을 분리한다. 모바일에서는 한 행으로 합친다. */
+.trade-header {
+  flex: none;
+  display: grid;
+  grid-template: 'brand account' 60px 'market market' 64px / 1fr auto;
+  background: rgb(var(--color-panel));
+  border-bottom: 1px solid rgb(var(--color-border));
+}
+.brand-nav, .market-strip, .account-nav, .market-price, .account-toggle, .connection, .market-stats { display: flex; align-items: center; }
+.brand-nav { grid-area: brand; padding-left: 22px; gap: clamp(20px, 2.5vw, 40px); font-size: .925rem; }
+.market-strip { grid-area: market; padding: 0 22px; gap: 22px; min-width: 0; border-top: 1px solid rgb(var(--color-border)); }
+.market-price { gap: 12px; font-size: 1.45rem; letter-spacing: -.025em; min-width: 0; }
+.day-change {
+  font-size: .84rem;
+  letter-spacing: 0;
+  font-weight: 600;
+  padding: 3px 7px;
+  border-radius: 6px;
+  background: color-mix(in srgb, currentColor 11%, transparent);
+}
+.market-stats {
+  gap: clamp(24px, 3.5vw, 60px);
+  margin-left: 4px;
+  padding-left: 28px;
+  border-left: 1px solid rgb(var(--color-border));
+  line-height: 1.3;
+}
+.market-stats dt, .connection, .account-value > span, .account-value small { color: rgb(var(--color-muted)); font-size: .75rem; font-weight: 400; }
+.market-stats dd { margin-top: 3px; font-size: .875rem; font-weight: 600; }
+.connection { gap: 7px; margin-left: auto; }
+.account-nav { grid-area: account; padding: 0 22px 0 8px; gap: 14px; }
+.account-value { flex-direction: column; text-align: right; line-height: 1.25; }
+.account-value:first-of-type { display: flex; }
+.account-value strong { font-size: .96rem; white-space: nowrap; }
+.account-value small { font-weight: 600; }
+.account-toggle { gap: 8px; justify-content: center; min-height: 44px; }
+.account-menu {
+  position: absolute;
+  right: 0;
+  z-index: 40;
+  width: min(17.5rem, 94vw);
+  top: calc(100% + 4px);
+  background: rgb(var(--color-panel));
+  border: 1px solid rgb(var(--color-border));
+  border-radius: 16px;
+  padding: 10px;
+  max-height: calc(100dvh - 66px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  box-shadow: 0 16px 52px #0005;
+}
+.menu-items { margin-top: 6px; }
+.menu-items button, .account-menu > div:first-child button {
+  display: flex;
+  width: 100%;
+  gap: 12px;
+  align-items: center;
+  padding-inline: 12px;
+  min-height: 44px;
+  font-size: .9rem;
+}
+.account-menu > div:first-child button { width: 44px; }
+.menu-items svg { width: 17px; }
+.menu-items button:disabled { opacity: .55; }
+.menu-items button:enabled:hover { color: rgb(var(--color-accent)); background: rgb(var(--color-panel2)); }
+.trade-grid { grid-template-columns: minmax(0, 1fr) clamp(306px, 25vw, 384px); padding: 8px; gap: 8px; }
+.trade-surface { background: rgb(var(--color-panel)); border-radius: 12px; border: 1px solid rgb(var(--color-border) / .8); }
+.order-rail { gap: 8px; }
+.chart-tools { min-height: 46px; border-radius: 12px 12px 0 0; }
+.chart-tool { display: flex; min-width: 32px; min-height: 32px; align-items: center; justify-content: center; }
+.chart-popup {
+  position: absolute;
+  top: calc(100% + 5px);
+  left: 6px;
+  z-index: 40;
+  width: 14rem;
+  max-height: min(calc(100dvh - 205px), 36rem);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  background: rgb(var(--color-panel));
+  border: 1px solid rgb(var(--color-border));
+  border-radius: 12px;
+  box-shadow: 0 18px 40px #0004;
+  padding: 8px;
+}
+.chart-options { width: min(24rem, 95%); }
+@media (min-width: 1280px) {
+  .chart-options { width: 24rem; }
+}
+.panel-tabs {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 20px;
+  padding: 0 16px;
+  border-bottom: 1px solid rgb(var(--color-border));
+}
+.panel-tab {
+  min-height: 44px;
+  color: rgb(var(--color-muted));
+  flex-shrink: 0;
+  border-bottom: 2px solid transparent;
+  font-weight: 600;
+  font-size: .875rem;
+}
+.panel-tab:hover { color: rgb(var(--color-text)); }
+.panel-tab[aria-pressed=true] { color: rgb(var(--color-accent)); border-color: currentColor; }
+.tab-count { margin-left: 6px; font-size: .75rem; border-radius: 5px; background: rgb(var(--color-panel2)); padding: 2px 5px; }
+.book-panel { --book-row: 20px; padding: 0 9px 8px; font-size: 12px; }
+.book-panel .panel-tabs { gap: 14px; margin-inline: -9px; padding-inline: 13px 8px; }
+.book-panel .panel-tab { min-height: 38px; }
+.book-control {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 30px;
+  padding-inline: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  border-radius: 6px;
+}
+.book-control:hover { background: rgb(var(--color-elevated)); }
+.book-price { height: 14px; flex-wrap: wrap; }
+.book-columns { display: flex; padding-inline: 4px; color: rgb(var(--color-muted)); font-size: 11px; line-height: 24px; }
+.book-columns span { flex: 1; }
+.book-columns span:not(:first-child) { text-align: right; }
+.book-columns span:nth-last-child(3):nth-child(2) { padding-right: 7px; }
+.book-columns span:nth-child(3):nth-last-child(2) { padding-left: 7px; text-align: left; }
+.mobile-dock {
+  background: rgb(var(--color-panel));
+  border-top: 1px solid rgb(var(--color-border));
+  padding-bottom: env(safe-area-inset-bottom);
+  box-shadow: 0 -6px 16px rgb(0 0 0 / .12);
+}
+.mobile-dock nav [aria-current] { background: rgb(var(--color-accent) / .06); }
+.price-alerts { position: fixed; top: 4rem; }
+[data-layout='mobile'] .price-alerts { position: absolute; top: auto; bottom: 8px; }
+@media (max-width: 1023px) {
+  .brand-nav, .account-nav, .market-strip { padding-inline: 12px; gap: 12px; }
+  .account-nav { gap: 8px; padding-left: 0; }
+  .market-stats { padding-left: 16px; gap: 16px; }
+  .market-stats > div:nth-child(2) { display: none; }
+  .trade-header { grid-template-rows: 54px 54px; }
+}
+@media (max-width: 767px), (pointer: coarse) and (max-height: 500px) {
+  .trade-header { grid-template: 'market account' 58px / minmax(0, 1fr) auto; }
+  .brand-nav, .market-stats { display: none; }
+  .market-strip { gap: 10px; padding: 0 6px 0 12px; border: 0; }
+  .market-price { align-items: start; flex-direction: column; gap: 0; font-size: 1.03rem; line-height: 1.18; }
+  .market-price > span { max-width: 100%; }
+  .day-change { background: none; padding: 0; font-size: .76rem; }
+  .connection { order: -1; margin-left: 0; margin-right: -4px; }
+  .account-nav { gap: 2px; padding-right: 4px; }
+  .account-value > span, .account-value small { font-size: 11px; }
+  .account-value strong { font-size: 13px; }
+  .account-toggle { width: 42px; }
+  .account-menu { right: 5px; }
+  .trade-grid { padding: 0; overscroll-behavior: contain; }
+  .trade-surface { border-radius: 0; border: 0; border-bottom: 1px solid rgb(var(--color-border)); }
+  #chart { min-height: 16rem; }
+  .chart-tools { border-radius: 0; }
+  .chart-tool { min-height: 38px; min-width: 33px; }
+  .chart-popup {
+    position: fixed;
+    inset: auto 0 0;
+    max-height: 84dvh;
+    width: 100%;
+    border-radius: 18px 18px 0 0;
+    padding: 10px 12px max(16px, env(safe-area-inset-bottom));
+  }
+  .chart-popup :is(button, label, select) { min-height: 42px; font-size: 13px; }
+  .chart-popup input[type='checkbox'] { width: 17px; height: 17px; }
+  .chart-popup button:not(.flex-1) { min-width: 36px; }
+  .panel-tabs { padding-inline: 12px; gap: clamp(8px, 3vw, 16px); }
+  .panel-tab, .book-panel .panel-tab, .book-control { min-height: 46px; }
+  .panel-tab { font-size: 13px; }
+  .tab-count { margin-left: 4px; font-size: 11px; }
+  .book-panel { --book-row: 36px; }
+  .book-panel, .book-control { font-size: 13px; }
+  .book-columns { line-height: 28px; font-size: 12px; }
+  .trade-cards input { min-height: 38px; }
+  .trade-cards button, #positions > div > div > button { min-height: 38px; font-size: 13px; }
+  .trade-cards > div { padding: 14px; }
+  .trade-cards :is(.text-\[10px\], .text-\[11px\]) { font-size: 12px; }
+}
+@media (max-width: 374px) {
+  .account-value strong small { display: none; }
+  .market-strip { gap: 7px; padding-left: 7px; }
+  .market-price { font-size: .9rem; }
+}
+
+/* 주문 폼과 고정 거래 바는 같은 롱/숏 버튼을 쓴다. */
+.order-ticket {
+  display: flex;
+  flex-direction: column;
+  flex: 1 0 auto;
+  gap: 12px;
+  padding: 14px;
+  min-width: 0;
+}
+.order-tabs, .leverage-stepper {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+  border-radius: 9px;
+  background: rgb(var(--color-panel2));
+}
+.order-tabs { padding: 4px; font-size: .875rem; font-weight: 600; }
+.order-tabs button { flex: 1; min-height: 30px; border-radius: 6px; color: rgb(var(--color-muted)); }
+.order-tabs button:hover, .order-presets button:enabled:hover { color: rgb(var(--color-text)); }
+.order-tabs button[aria-pressed=true] {
+  background: rgb(var(--color-elevated));
+  color: rgb(var(--color-accent));
+  box-shadow: 0 2px 4px #0001;
+}
+.leverage-stepper button { display: grid; width: 30px; height: 28px; place-items: center; }
+.order-presets { display: grid; gap: 3px; margin-top: 4px; }
+.order-presets button {
+  background: rgb(var(--color-panel2));
+  color: rgb(var(--color-muted));
+  font-size: .74rem;
+  font-weight: 600;
+  border-radius: 5px;
+  letter-spacing: -.02em;
+  min-height: 26px;
+}
+.order-presets button[aria-pressed=true] { color: rgb(var(--color-accent)); background: rgb(var(--color-accent) / .12); }
+.order-presets button:disabled { opacity: .55; }
+.order-ticket input[inputmode] { min-width: 0; min-height: 38px; }
+.order-ticket input[type='checkbox'] { width: 16px; height: 16px; }
+.order-ticket div:has(> input[inputmode]):focus-within { box-shadow: 0 0 0 1px rgb(var(--color-accent)); }
+.order-ticket input[type='range'] {
+  display: block;
+  height: 20px;
+  cursor: pointer;
+  appearance: none;
+  background: linear-gradient(to right, rgb(var(--color-accent)) var(--fill), rgb(var(--color-border)) var(--fill)) center / 100% 4px no-repeat;
+}
+.order-ticket input[type='range']::-webkit-slider-thumb {
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: rgb(var(--color-accent));
+  box-shadow: 0 0 0 3px rgb(var(--color-panel));
+}
+.order-ticket input[type='range']::-moz-range-thumb { background: rgb(var(--color-accent)); border: 0; }
+.order-ticket input[type='range']:disabled { cursor: default; }
+.order-details { line-height: 1.35; }
+.order-details > div > span:last-child { font-weight: 600; }
+.order-submit { z-index: 11; padding: 10px 0 14px; margin-bottom: -14px; }
+.trade-actions button {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  border-radius: 9px;
+  font-weight: 700;
+  font-size: .94rem;
+  color: rgb(var(--color-on-accent));
+  transition: filter .15s;
+}
+.trade-actions button:hover { filter: brightness(1.08); }
+.trade-actions button:active { filter: brightness(.9); }
+.trade-actions .lucide { stroke-width: 2.6; }
+.trade-actions kbd { font: 600 11px 'Proxima Nova', sans-serif; border-radius: 4px; padding: 2px 4px; background: #0002; }
+@media (max-width: 767px), (pointer: coarse) and (max-height: 500px) {
+  .order-ticket :is(p, label, span).text-\[10px\] { font-size: 12px; line-height: 1.45; }
+  .order-ticket { gap: 16px; padding: 16px; }
+  .order-ticket input[type='range'] { height: 32px; }
+  .order-ticket input[type='range']::-webkit-slider-thumb { width: 20px; height: 20px; }
+  .order-ticket input[inputmode] { min-height: 44px; }
+  .order-ticket button, .order-ticket label:has(input) { min-height: 40px; }
+  .order-ticket .leverage-stepper button { width: 38px; }
+  .order-ticket .order-presets button { min-height: 38px; font-size: 12px; }
+  .order-ticket input[type='checkbox'] { height: 19px; width: 19px; }
+  .trade-actions button { min-height: 46px; }
+  .trade-actions kbd { display: none; }
+  .order-details { font-size: .9rem; line-height: 1.55; }
+  .pair-picker { font-size: min(1rem, 4.1vw); }
+}
+@media (max-width: 369px) {
+  .order-ticket .grid-cols-8 { grid-template-columns: repeat(4, 1fr); }
+}
+
+/* 모바일에서 포지션 바로가기를 누르면 선택한 탭을 맨 위에 맞춘다. */
+@media (max-width: 767px), (pointer: coarse) and (max-height: 500px) {
+  #positions { display: flex; flex-direction: column; min-height: 100%; }
+  #positions > div { flex: 1; }
+  #positions .panel-tabs { position: sticky; top: 0; z-index: 12; background: rgb(var(--color-panel)); }
+}
+@media (max-width: 369px) {
+  .book-panel .book-price { flex-direction: column; height: auto; }
+}
+
+.trade-dialog {
+  margin: auto;
+  width: calc(100% - 32px);
+  max-height: 90dvh;
+  overflow: hidden;
+  background: rgb(var(--color-panel));
+  color: rgb(var(--color-text));
+  border: 1px solid rgb(var(--color-border));
+  border-radius: 20px;
+  padding: 0;
+  box-shadow: 0 22px 80px #0005;
+  font: inherit;
+}
+.trade-dialog::backdrop { background: #02061199; backdrop-filter: blur(5px); }
+.dialog-content { scrollbar-gutter: auto; }
+.dialog-content .bg-accent { color: rgb(var(--color-on-accent)); }
+.dialog-content input { min-width: 0; }
+.dialog-content .text-xs { font-size: .8125rem; }
+.dialog-content .text-\[11px\] { font-size: .75rem; }
+.dialog-content button.bg-accent { min-height: 46px; }
+.settings-body h3 { margin-bottom: 12px; }
+.settings-body button { min-height: 40px; }
+.settings-body button[aria-pressed=true] { background: rgb(var(--color-accent) / .08); }
+@media (max-width: 767px), (pointer: coarse) and (max-height: 500px) {
+  .trade-dialog {
+    border-radius: 20px 20px 0 0;
+    margin: auto auto 0;
+    max-width: none;
+    width: 100%;
+  }
+  .dialog-content { padding-bottom: env(safe-area-inset-bottom); }
+  .dialog-content button, .dialog-content input { min-height: 44px; }
+  .dialog-content .p-5 { padding: 16px; }
+}
+
+@media (max-height: 960px) {
+  [data-layout='desktop'] .order-ticket { gap: 8px; padding: 12px; }
+  [data-layout='desktop'] .order-submit { padding: 6px 0 12px; margin-bottom: -12px; }
+  [data-layout='desktop'] .order-details { padding-top: 8px; line-height: 1.25; }
+  [data-layout='desktop'] .order-ticket input[type='range'] { height: 16px; }
+  [data-layout='desktop'] .trade-header { grid-template-rows: 54px 58px; }
+}
+@media (max-height: 855px) {
+  [data-layout='desktop'] .trade-header { grid-template-rows: 48px 50px; }
+  [data-layout='desktop'] .order-ticket { padding: 10px 12px; gap: 6px; }
+  [data-layout='desktop'] .order-ticket .order-presets button { min-height: 22px; }
+  [data-layout='desktop'] .order-ticket input[inputmode] { min-height: 32px; }
+  [data-layout='desktop'] .order-submit { padding: 6px 0 10px; margin-bottom: -10px; }
+  [data-layout='desktop'] .order-details { padding-top: 6px; font-size: 12px; }
+  [data-layout='desktop'] .order-tabs button { min-height: 26px; }
+  [data-layout='desktop'] .trade-actions button { min-height: 40px; }
+  [data-layout='desktop'] .book-panel { --book-row: 16px; }
+  [data-layout='desktop'] .book-panel .panel-tab { min-height: 32px; }
+  [data-layout='desktop'] .book-columns { line-height: 18px; }
+}
+
+/* 높이가 작은 노트북에서는 기본 주문의 비용까지 한눈에 보이도록 한다. */
+@media (max-height: 790px) {
+  [data-layout='desktop'] .size-field { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 12px; align-items: center; }
+  [data-layout='desktop'] .size-field label { margin: 0; }
+}
+@media (min-width: 1200px) and (max-height: 764px) {
+  [data-layout='desktop'] .trade-header { grid-template: 'brand market account' 52px / auto minmax(0, 1fr) auto; }
+  .brand-nav { padding-left: 14px; gap: 16px; }
+  .market-strip { border: none; gap: 12px; padding-inline: 16px; }
+  .market-stats, .connection span:last-child { display: none; }
+  .connection { order: -1; margin: 0; }
+  .market-price { font-size: 1.15rem; }
+  .pair-picker { font-size: 1rem; }
+  .account-nav { padding-right: 14px; gap: 8px; }
+}
+@media (max-height: 590px) {
+  [data-layout='desktop'] .trade-grid { overflow-y: auto; }
+  [data-layout='desktop'] #chart { min-height: 160px; }
+}
+
+/* 가로로 돌린 휴대폰은 바로가기와 주문을 좌우에 놓아 차트 세로 공간을 확보한다. */
+@media (min-width: 560px) and (max-height: 500px) {
+  [data-layout='mobile'] .trade-header { grid-template-rows: 48px; }
+  [data-layout='mobile'] .account-toggle { width: auto; min-width: 42px; }
+  [data-layout='mobile'] .connection span:last-child { display: none; }
+  [data-layout='mobile'] .chart-popup > div:first-child { display: flex; }
+  [data-layout='mobile'] .chart-tools { min-height: 40px; }
+  [data-layout='mobile'] #chart { min-height: max(206px, 100%); }
+  .mobile-dock:not([hidden]) { display: grid; grid-template-columns: 40% minmax(0, 1fr); }
+  .mobile-dock nav { border: 0; border-right: 1px solid rgb(var(--color-border)); }
+  .mobile-dock nav button { flex-direction: column; }
+  .mobile-dock nav button span { display: none; }
+  .mobile-dock .trade-actions button { min-height: 42px; }
+}

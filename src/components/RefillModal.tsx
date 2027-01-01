@@ -1,4 +1,6 @@
 import { useState } from 'react';
+import { RotateCw } from 'lucide-react';
+import TradeDialog from './TradeDialog';
 import { useTradingStore } from '@/store/useTradingStore';
 import { fmtUsd, fmtUsdShort } from '@/format';
 import { useEquity } from '@/hooks/useEquity';
@@ -31,22 +33,11 @@ export default function RefillModal({ onClose }: { onClose: () => void }) {
   const none = refillsLeft <= 0;
 
   return (
-    <div role="dialog" aria-modal="true" className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" onClick={onClose}>
-      <div
-        className="max-h-[90dvh] w-full max-w-sm overflow-y-auto rounded-2xl border border-border bg-panel p-5 shadow-2xl"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="mb-3 flex items-start justify-between gap-2">
-          <div className="min-w-0">
-            <h2 className="text-base font-extrabold text-text">자산이 모두 소진되었습니다</h2>
-            <p className="mt-0.5 text-xs text-muted">
-              {positions.length > 0 ? '평가자산이 0 이하입니다' : '잔고가 바닥났습니다 (1 USDT 미만)'}
-            </p>
-          </div>
-          <button onClick={onClose} className="shrink-0 rounded-lg px-2 py-1 text-lg leading-none text-muted hover:bg-bg" title="닫기">
-            ×
-          </button>
-        </div>
+    <TradeDialog title="모의 자금 리필" icon={RotateCw} onClose={onClose} compact>
+      <div className="p-5">
+        <p className="mb-3 text-sm text-muted">
+          {positions.length > 0 ? '평가자산이 0 이하입니다.' : '남은 평가자산이 1 USDT 미만입니다.'}
+        </p>
 
         <div className="mb-4 rounded-xl border border-border bg-bg p-3">
           <div className="flex items-baseline justify-between text-xs">
@@ -88,6 +79,6 @@ export default function RefillModal({ onClose }: { onClose: () => void }) {
           </button>
         </div>
       </div>
-    </div>
+    </TradeDialog>
   );
 }

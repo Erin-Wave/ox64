@@ -43,6 +43,7 @@ async function render() {
     // 게임 루프(rAF)와 Game 인스턴스를 두 벌 만들어 시뮬레이션이 두 배 속도로 도는 것처럼 보인다.
     root.render(<ScApp />);
   } else {
+    document.documentElement.classList.add('trading');
     const { default: App } = await import('./App');
     root.render(
       <StrictMode>

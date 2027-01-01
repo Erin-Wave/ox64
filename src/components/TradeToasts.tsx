@@ -9,7 +9,7 @@ import { useTradingStore } from '@/store/useTradingStore';
 export default function TradeToasts({ error, notice }: { error: string | null; notice: string | null }) {
   if (!error && !notice) return null;
   return createPortal(
-    <div className="pointer-events-none fixed inset-x-0 top-12 z-40 flex flex-col items-center gap-1.5 px-4">
+    <div className="pointer-events-none fixed inset-x-0 top-16 z-40 flex flex-col items-center gap-1.5 px-4">
       {error && (
         <button
           key={`e:${error}`}

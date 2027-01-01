@@ -1,4 +1,5 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { ChevronDown, X } from 'lucide-react';
 import { useChartStore } from '@/store/useChartStore';
 import { ALL_INTERVALS, INTERVAL_GROUPS } from '@/symbols';
 
@@ -21,6 +22,22 @@ export default function IntervalPicker({
   const favs = useChartStore((s) => s.favIntervals);
   const toggleFav = useChartStore((s) => s.toggleFavInterval);
   const [open, setOpen] = useState(false);
+  const current = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setOpen(false); };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open]);
+  // 긴 즐겨찾기 목록에서도 새로 고른 봉이 가로 스크롤 영역 안에 남아야 한다.
+  useEffect(() => {
+    const item = current.current;
+    const strip = item?.parentElement;
+    if (!item || !strip) return;
+    const offset = item.getBoundingClientRect().left - strip.getBoundingClientRect().left;
+    if (offset < 0) strip.scrollLeft += offset;
+    else if (offset + item.offsetWidth > strip.clientWidth) strip.scrollLeft += offset + item.offsetWidth - strip.clientWidth;
+  }, [value, favs]);
 
   const bar = ALL_INTERVALS.filter((it) => supports(it.code) && (favs.includes(it.code) || it.code === value));
 
@@ -35,10 +52,12 @@ export default function IntervalPicker({
           return (
             <button
               key={it.code}
+              ref={active ? current : undefined}
+              aria-pressed={active}
               onClick={() => onChange(it.code)}
               title={pinned ? undefined : '즐겨찾기 아님 — ▾ 에서 ★ 로 고정할 수 있습니다'}
-              className={`shrink-0 whitespace-nowrap rounded px-1.5 py-1 text-xs font-semibold transition ${
-                active ? 'bg-elevated text-accent' : 'text-muted hover:bg-panel2 hover:text-text'
+              className={`chart-tool shrink-0 whitespace-nowrap rounded-md px-1.5 text-[13px] font-semibold transition md:px-2.5 ${
+                active ? 'bg-accent/10 text-accent' : 'text-muted hover:bg-panel2 hover:text-text'
               } ${pinned ? '' : 'outline-dashed outline-1 -outline-offset-1 outline-border'}`}
             >
               {it.label}
@@ -47,19 +66,24 @@ export default function IntervalPicker({
         })}
       </div>
       {/* ⚠ 폰에선 목록을 버튼이 아니라 차트 툴바(relative) 왼쪽에 맞춰 연다 — 버튼 기준이면 즐겨찾기가 많을 때 화면 오른쪽 밖으로 잘린다 */}
-      <div className="shrink-0 md:relative">
+      <div className="shrink-0">
         <button
           onClick={() => setOpen((v) => !v)}
           title="전체 타임프레임 · 즐겨찾기 편집"
+          aria-label="전체 타임프레임"
           aria-expanded={open}
-          className={`rounded px-1.5 py-1 text-xs transition hover:bg-panel2 hover:text-text ${open ? 'bg-panel2 text-text' : 'text-muted'}`}
+          className={`chart-tool rounded-md text-xs transition hover:bg-panel2 hover:text-text ${open ? 'bg-panel2 text-text' : 'text-muted'}`}
         >
-          ▾
+          <ChevronDown size={16} />
         </button>
         {open && (
           <>
-            <div className="fixed inset-0 z-20" onClick={() => setOpen(false)} />
-            <div className="absolute left-1 top-full z-30 mt-1 max-h-[70vh] w-52 overflow-y-auto overscroll-contain rounded-lg border border-border bg-panel p-1.5 shadow-2xl md:left-0">
+            <div className="fixed inset-0 z-30 bg-black/50 md:bg-transparent" onClick={() => setOpen(false)} />
+            <div role="dialog" aria-label="전체 타임프레임" className="chart-popup">
+              <div className="flex items-center justify-between px-2 text-sm font-semibold md:hidden">
+                전체 타임프레임
+                <button aria-label="닫기" className="grid h-10 w-10 place-items-center" onClick={() => setOpen(false)}><X size={18} /></button>
+              </div>
               {INTERVAL_GROUPS.map((g) => {
                 const items = g.items.filter((it) => supports(it.code));
                 if (items.length === 0) return null;
@@ -84,6 +108,7 @@ export default function IntervalPicker({
                           </button>
                           <button
                             onClick={() => toggleFav(it.code)}
+                            aria-label={`${it.label} 즐겨찾기`}
                             title={pinned ? '즐겨찾기 해제' : '즐겨찾기 — 툴바에 고정'}
                             aria-pressed={pinned}
                             className={`px-2 py-1 text-sm leading-none transition ${pinned ? 'text-[#f0b90b]' : 'text-muted/50 hover:text-muted'}`}

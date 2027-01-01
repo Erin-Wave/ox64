@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { ChartNoAxesCombined, X } from 'lucide-react';
 import {
   createChart,
   ColorType,
@@ -55,7 +56,7 @@ type ChartColors = { bg: string; text: string; mark: string; grid: string; borde
 const LIGHT_THEME: ChartColors = { bg: '#ffffff', text: '#6b727a', mark: '#1e2329', grid: '#e7e9ec', border: '#d6dadf', up: '#00875c', down: '#d1293f' };
 const HIGH_CONTRAST_THEME: ChartColors = { bg: '#000000', text: '#c8c8c8', mark: '#ffffff', grid: '#333333', border: '#ffffff', up: '#00ff80', down: '#ff1744' };
 const DARK_SCHEMES: Record<ChartColorScheme, ChartColors> = {
-  binance: { bg: '#0b0d0f', text: '#7c828b', mark: '#d5d8dc', grid: '#191c21', border: '#282c33', up: '#0ecb81', down: '#f6465d' },
+  binance: { bg: '#0e151e', text: '#94a4b8', mark: '#e4edf8', grid: '#1a2430', border: '#293747', up: '#0ecb81', down: '#f6465d' },
   okx: { bg: '#14151a', text: '#76808f', mark: '#d5d8dc', grid: '#1d1f26', border: '#2f333d', up: '#00b897', down: '#ff5b5b' },
   tradingview: { bg: '#131722', text: '#787b86', mark: '#d1d4dc', grid: '#1e222d', border: '#2a2e39', up: '#26a69a', down: '#ef5350' },
 };
@@ -789,13 +790,15 @@ export default function Chart() {
     return () => document.removeEventListener('fullscreenchange', onFs);
   }, []);
   useEffect(() => {
-    if (!drawMode) return;
+    if (!drawMode && !showOpts) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setDrawMode(false);
+      if (e.key !== 'Escape') return;
+      if (showOpts) setShowOpts(false);
+      else if (!document.querySelector('[role="dialog"]')) setDrawMode(false);
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [drawMode]);
+  }, [drawMode, showOpts]);
   // 심볼을 바꾸면 그리기 모드는 끈다(엉뚱한 코인에 선이 생기지 않게)
   useEffect(() => setDrawMode(false), [symbol]);
 
@@ -1621,7 +1624,7 @@ export default function Chart() {
     <div className={expanded ? 'fixed inset-0 z-[45] flex flex-col overscroll-contain bg-bg' : 'flex h-full flex-col'}>
       {/* 툴바 — ⚠ relative: 모바일에선 드롭다운(지표·옵션, 타임프레임 목록)을 버튼이 아니라 이 툴바 폭에 맞춰 연다(버튼 기준 w-80 은
           폰 화면 오른쪽 밖으로 잘려 체크박스가 아예 안 보였다, 2026-11-18). PC(md+)는 버튼 아래. */}
-      <div className="relative flex items-center gap-1.5 border-b border-border bg-panel px-2 py-1.5 sm:gap-2">
+      <div className="chart-tools relative flex items-center gap-1 border-b border-border bg-panel px-1 md:gap-2 md:px-3">
         {/* 타임프레임 — 즐겨찾기(★)만 가로로, 나머지는 ▾ 목록(트레이딩뷰식). 원화 심볼(빗썸)은 1초봉이 없어 뺀다 */}
         <IntervalPicker
           value={interval}
@@ -1629,26 +1632,29 @@ export default function Chart() {
           supports={(code) => quoteOf(symbol) !== 'KRW' || bithumbSupports(code)}
         />
 
-        <div className="shrink-0 md:relative">
+        <div className="shrink-0 xl:relative">
           {/* ⚠ 줄바꿈 금지 — 폰에서 "지표 · 옵션 ▾" 가 두 줄로 접혀 툴바가 두꺼워졌다. 좁은 화면은 "지표" 만 */}
           <button
             onClick={() => setShowOpts((v) => !v)}
             aria-expanded={showOpts}
-            className={`flex items-center gap-1 whitespace-nowrap rounded px-2 py-1 text-xs ring-1 ring-border transition hover:bg-elevated ${
-              showOpts ? 'bg-elevated text-text' : 'bg-panel2 text-text'
+            className={`chart-tool flex items-center gap-1.5 whitespace-nowrap rounded-md px-2 text-[13px] font-semibold transition hover:bg-elevated ${
+              showOpts ? 'bg-elevated text-accent' : 'text-muted'
             }`}
           >
-            <span className="sm:hidden">지표</span>
-            <span className="hidden sm:inline">지표 · 옵션</span>
+            <ChartNoAxesCombined size={16} className="hidden md:block" />
+            지표<span className="hidden lg:inline">· 옵션</span>
             {opts.indicators.length > 0 && (
               <span className="rounded bg-panel px-1 text-[10px] font-semibold tabular-nums text-accent">{opts.indicators.length}</span>
             )}
-            <span className="text-muted">▾</span>
           </button>
           {showOpts && (
             <>
-              <div className="fixed inset-0 z-20" onClick={() => setShowOpts(false)} />
-              <div className="absolute inset-x-1 top-full z-30 mt-1 max-h-[min(75vh,36rem)] overflow-y-auto overscroll-contain rounded-lg border border-border bg-panel p-1.5 shadow-2xl md:inset-x-auto md:left-0 md:w-[24rem]">
+              <div className="fixed inset-0 z-30 bg-black/50 md:bg-transparent" onClick={() => setShowOpts(false)} />
+              <div role="dialog" aria-label="지표 및 차트 옵션" className="chart-options chart-popup">
+                <div className="flex items-center justify-between px-2 text-sm font-semibold md:hidden">
+                  지표 및 차트 옵션
+                  <button aria-label="닫기" className="grid h-10 w-10 place-items-center" onClick={() => setShowOpts(false)}><X size={18} /></button>
+                </div>
                 {/* 표시 옵션 — 폰은 두 칸으로(세로 길이 절반) */}
                 <div className="grid grid-cols-2 gap-x-1 md:grid-cols-1">
                   {(
@@ -1812,8 +1818,8 @@ export default function Chart() {
           aria-pressed={drawMode}
           title={drawMode ? '수평선 그리기 취소 (Esc)' : '수평선 그리기 — 누른 뒤 차트에서 가격을 누르세요'}
           aria-label="수평선 그리기"
-          className={`flex shrink-0 items-center gap-1 rounded px-1.5 py-1 text-xs ring-1 transition ${
-            drawMode ? 'bg-[#2962ff] text-white ring-[#2962ff]' : 'bg-panel2 text-muted ring-border hover:bg-elevated hover:text-text'
+          className={`chart-tool flex shrink-0 items-center gap-1 rounded-md px-1.5 text-[13px] transition ${
+            drawMode ? 'bg-[#2962ff] text-white' : 'text-muted hover:bg-elevated hover:text-text'
           }`}
         >
           <HLineIcon />
@@ -1822,11 +1828,11 @@ export default function Chart() {
 
         <div className="ml-auto flex shrink-0 items-center gap-2">
           {/* 실시간 시계(KST) — 폰은 툴바가 좁아(타임프레임이 잘렸다) 숨긴다 */}
-          <Clock className="hidden text-xs font-semibold text-muted sm:inline" />
+          <Clock className="hidden text-[13px] font-semibold text-muted lg:inline" />
           {/* 전체화면 — 차트 더블클릭(모바일 더블탭)과 같다. 아이폰처럼 Esc 가 없는 곳은 이 버튼으로 나온다 */}
           <button
             onClick={toggleExpanded}
-            className="shrink-0 rounded p-1 text-muted transition hover:bg-panel2 hover:text-text"
+            className="chart-tool shrink-0 rounded-md p-1 text-muted transition hover:bg-panel2 hover:text-text"
             title={expanded ? '전체화면 종료 (Esc · 차트 더블클릭)' : '전체화면 (차트 더블클릭)'}
             aria-label={expanded ? '전체화면 종료' : '전체화면'}
             aria-pressed={expanded}
@@ -1839,10 +1845,10 @@ export default function Chart() {
       {/* 차트 영역 */}
       <div className="relative flex-1">
         {/* OHLCV 레전드 — 틀은 늘 두고(높이를 재서 캔들 위 여백을 맞춘다, fitTopMargin) 내용만 조건부 */}
-        <div ref={legendRef} className="pointer-events-none absolute left-2 top-1.5 z-10 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px]">
+        <div ref={legendRef} className="pointer-events-none absolute left-2 right-[5.5rem] top-1.5 z-10 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] leading-tight lg:left-3 lg:gap-x-3 lg:text-xs">
           {legend && (
             <>
-              <span className="font-semibold text-text">{pairLabel(symbol)}</span>
+              <span className={`font-semibold text-text ${expanded ? '' : 'hidden md:inline'}`}>{pairLabel(symbol)}</span>
               <span className="text-muted">{fmtKst(legend.time, subMinute)}</span>
               {/* 레전드도 축약 — 좁은 한 줄에 OHLCV + 인디케이터가 다 들어가서 한 값만 길어도 줄이 깨진다 */}
               <span className="text-muted">시 <span className={up ? 'text-up' : 'text-down'}>{fmtPriceShort(legend.open, prec, 9)}</span></span>
@@ -1971,7 +1977,7 @@ export default function Chart() {
             최신 <span aria-hidden>»</span>
           </button>
         )}
-        <div ref={containerRef} className="absolute inset-0" />
+        <div ref={containerRef} className="absolute inset-0 overflow-hidden md:rounded-b-xl" />
         {/* 상장 예정 코인 — 차트 자리에 카운트다운(§ components/Listing.tsx). 상장 전엔 봉이 없다. */}
         <ListingOverlay symbol={symbol} />
       </div>

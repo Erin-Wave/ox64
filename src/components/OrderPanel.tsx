@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { ArrowDownRight, ArrowRightLeft, ArrowUpRight, ChevronUp, Minus, Plus } from 'lucide-react';
 import { tradeHotkeyAllowed, CLOSE_ON_SCREEN_EVENT } from '@/hotkeys';
 import { useIsDesktop } from '@/hooks/useIsDesktop';
 import TradeToasts from '@/components/TradeToasts';
@@ -342,11 +343,16 @@ export default function OrderPanel({ mobileBarSlot = null }: { mobileBarSlot?: H
     setPct(v);
     applyPct(v / 100);
   };
-  // 레버리지를 바꾸면 같은 수량의 증거금이 달라진다 — Standard 는 수량이 진실원본이라 비중 표시를 다시 맞춘다(Easy 는 비중이 진실원본)
+  // Standard의 기본 수량은 첫 시세가 도착할 때, 그 후에는 레버리지를 바꿀 때만 비중을 다시 맞춘다.
+  // 시세 틱·심볼 전환이나 Easy 모드에서는 사용자가 고른 비중을 덮어쓰지 않는다.
+  const syncedLeverage = useRef<number | null>(null);
+  const hasPrice = !!refPrice;
   useEffect(() => {
+    if (!hasPrice || syncedLeverage.current === leverage) return;
+    syncedLeverage.current = leverage;
     if (standard && amtInput) setPct(pctOfAmount(amtInput, unit));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [leverage]);
+  }, [leverage, hasPrice]);
   // 단위 전환 시 입력칸 값을 새 단위로 1회 환산한다(현재 수량 유지). 가격이 없으면 값만 유지.
   const toggleUnit = () => {
     const next: Unit = unit === 'coin' ? 'usdt' : 'coin';
@@ -372,7 +378,7 @@ export default function OrderPanel({ mobileBarSlot = null }: { mobileBarSlot?: H
           : `지정가 ${limitPrice ? fmtNumInput(limitPrice) : '—'}`
         : `조건부 ${triggerDir === 'above' ? '≥' : '≤'} ${triggerPrice ? fmtNumInput(triggerPrice) : '—'}${repeating ? ' ∞' : ''}`;
   const sizeLabel = standard ? `${amtInput ? displaySize : '0'} ${unit === 'coin' ? coin : quote}` : `가용 ${pct}%`;
-  const slTpOn = standard && useSlTp && (stopLoss !== '' || takeProfit !== '');
+  const slTpOn = standard && effectiveTab !== 'conditional' && useSlTp && (stopLoss !== '' || takeProfit !== '');
   const heldHere = positions.filter((p) => p.symbol === symbol);
   const heldPnl =
     heldHere.length > 0 && lastPrice != null
@@ -380,23 +386,15 @@ export default function OrderPanel({ mobileBarSlot = null }: { mobileBarSlot?: H
       : null;
   const heldMargin = heldHere.reduce((a, p) => a + (p.entryPrice * p.size) / p.leverage, 0);
   const heldRoe = heldPnl != null && heldMargin > 0 ? (heldPnl / heldMargin) * 100 : null;
-  const longBtn = (cls: string) => (
-    <button
-      onClick={() => submit('long')}
-      title="단축키 F9 (연타하면 누른 횟수만큼 주문)"
-      className={`rounded-md bg-up text-sm font-bold text-white transition hover:brightness-110 active:brightness-95 ${cls}`}
-    >
-      롱 · Buy <span className="ml-1 hidden text-[10px] font-semibold opacity-70 md:inline">F9</span>
-    </button>
-  );
-  const shortBtn = (cls: string) => (
-    <button
-      onClick={() => submit('short')}
-      title="단축키 F10 (연타하면 누른 횟수만큼 주문)"
-      className={`rounded-md bg-down text-sm font-bold text-white transition hover:brightness-110 active:brightness-95 ${cls}`}
-    >
-      숏 · Sell <span className="ml-1 hidden text-[10px] font-semibold opacity-70 md:inline">F10</span>
-    </button>
+  const tradeButtons = (
+    <div className="trade-actions grid grid-cols-2 gap-2">
+      <button onClick={() => submit('long')} title="단축키 F9 (연타하면 누른 횟수만큼 주문)" className="bg-up">
+        <ArrowUpRight size={18} /> 롱 · Buy <kbd>F9</kbd>
+      </button>
+      <button onClick={() => submit('short')} title="단축키 F10 (연타하면 누른 횟수만큼 주문)" className="bg-down">
+        <ArrowDownRight size={18} /> 숏 · Sell <kbd>F10</kbd>
+      </button>
+    </div>
   );
   const listingBox = (cls: string) => (
     <div className={`rounded-md border border-border bg-panel2 text-center text-sm font-bold text-muted ${cls}`}>
@@ -406,12 +404,12 @@ export default function OrderPanel({ mobileBarSlot = null }: { mobileBarSlot?: H
   );
   const mobileBar = useBar
     ? createPortal(
-        <div className="border-t border-border bg-panel px-2.5 pb-2 pt-1.5">
-          <div className="mb-1.5 flex items-center gap-2 text-[11px] leading-none">
+        <div className="bg-panel px-3 pb-2">
+          <div className="flex flex-wrap items-center justify-between gap-x-2 text-[13px] leading-none">
             <button
               type="button"
-              onClick={() => panelRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })}
-              className="flex min-w-0 flex-1 items-center gap-1 py-1 text-left text-muted"
+              onClick={() => panelRef.current?.scrollIntoView({ block: 'start' })}
+              className="flex min-h-10 min-w-0 flex-auto items-center gap-1 text-left text-muted"
               title="눌러서 주문 설정(수량·레버리지)으로 이동"
             >
               <span className="truncate">
@@ -421,10 +419,10 @@ export default function OrderPanel({ mobileBarSlot = null }: { mobileBarSlot?: H
                 {' · '}
                 {leverage}x{slTpOn ? ' · SL/TP' : ''}
               </span>
-              <span className="shrink-0 text-[10px]">설정 ▴</span>
+              <ChevronUp size={15} />
             </button>
             {heldHere.length > 0 && (
-              <>
+              <div className="ml-auto flex min-h-10 items-center gap-2">
                 <span
                   className={`shrink-0 font-semibold ${heldPnl == null ? 'text-muted' : heldPnl >= 0 ? 'text-up' : 'text-down'}`}
                   title={heldPnl != null ? `미실현 ${fmtMoney(heldPnl, quote)} ${quote}` : undefined}
@@ -436,62 +434,32 @@ export default function OrderPanel({ mobileBarSlot = null }: { mobileBarSlot?: H
                 <button
                   type="button"
                   onClick={() => window.dispatchEvent(new Event(CLOSE_ON_SCREEN_EVENT))}
-                  className="shrink-0 rounded border border-border bg-panel2 px-2 py-1 font-semibold text-text active:brightness-90"
+                  className="min-h-9 shrink-0 rounded-lg border border-border bg-panel2 px-3 font-semibold text-text active:brightness-90"
                   title={standard ? '포지션 탭에 입력해 둔 청산 수량·지정가로 청산(비어 있으면 전량 시장가)' : '전량 시장가 청산'}
                 >
                   청산
                 </button>
-              </>
+              </div>
             )}
           </div>
-          {listing.pending ? (
-            listingBox('py-1.5')
-          ) : (
-            <div className="grid grid-cols-2 gap-2">
-              {longBtn('py-2.5')}
-              {shortBtn('py-2.5')}
-            </div>
-          )}
+          {listing.pending ? listingBox('py-1.5') : tradeButtons}
         </div>,
         mobileBarSlot,
       )
     : null;
 
   return (
-    <div ref={panelRef} className="flex h-full scroll-mt-1 flex-col gap-2 p-2.5">
+    <div id="order" ref={panelRef} className="trade-surface order-ticket">
       {mobileBar}
       {/* 주문 타입 탭 */}
       {standard ? (
-        <div className="flex gap-1 rounded-md bg-panel2 p-1 text-xs">
-          <button
-            onClick={() => setTab('market')}
-            className={`flex-1 rounded py-1 text-center font-semibold transition ${
-              effectiveTab === 'market' ? 'bg-elevated text-text' : 'text-muted hover:text-text'
-            }`}
-          >
-            시장가
-          </button>
-          <button
-            onClick={() => setTab('limit')}
-            className={`flex-1 rounded py-1 text-center font-semibold transition ${
-              effectiveTab === 'limit' ? 'bg-elevated text-text' : 'text-muted hover:text-text'
-            }`}
-          >
-            지정가
-          </button>
-          <button
-            onClick={() => setTab('conditional')}
-            className={`flex-1 rounded py-1 text-center font-semibold transition ${
-              effectiveTab === 'conditional' ? 'bg-elevated text-text' : 'text-muted hover:text-text'
-            }`}
-          >
-            조건부
-          </button>
+        <div className="order-tabs">
+          {([['market', '시장가'], ['limit', '지정가'], ['conditional', '조건부']] as const).map(([key, label]) => (
+            <button key={key} aria-pressed={effectiveTab === key} onClick={() => setTab(key)}>{label}</button>
+          ))}
         </div>
       ) : (
-        <div className="flex gap-1 rounded-md bg-panel2 p-1 text-xs">
-          <span className="flex-1 rounded bg-elevated py-1 text-center font-semibold text-text">시장가</span>
-        </div>
+        <h2 className="font-bold">시장가 주문</h2>
       )}
 
       {/* 지정가 */}
@@ -522,6 +490,7 @@ export default function OrderPanel({ mobileBarSlot = null }: { mobileBarSlot?: H
           {!split ? (
             <div className="flex items-center rounded-md bg-panel2 ring-1 ring-border focus-within:ring-elevated">
               <input
+                aria-label="지정가"
                 value={fmtNumInput(limitPrice)}
                 onChange={(e) => setLimitPrice(unfmtNum(e.target.value))}
                 onFocus={() => setPriceTarget('')} // 차트 클릭 가격을 이 칸으로 되돌린다
@@ -622,7 +591,7 @@ export default function OrderPanel({ mobileBarSlot = null }: { mobileBarSlot?: H
               <div className="mt-1.5 flex gap-1 rounded-md bg-panel2 p-1 text-[11px]">
                 <button
                   onClick={() => setRepeatMode('continuous')}
-                  title="트리거 조건을 만족하는 동안 계속 진입합니다(앱을 켜두면 약 1초마다, 닫아두면 서버 cron 이 1분마다 평가)"
+                  title="트리거 조건을 만족하는 동안 설정한 간격에 따라 계속 진입합니다"
                   className={`flex-1 rounded py-1 text-center font-semibold transition ${
                     repeatMode === 'continuous' ? 'bg-elevated text-accent' : 'text-muted hover:text-text'
                   }`}
@@ -717,7 +686,7 @@ export default function OrderPanel({ mobileBarSlot = null }: { mobileBarSlot?: H
           {repeating && (
             <p className="mt-1 text-[10px] leading-tight text-muted">
               ※ <span className="text-text">앱을 완전히 닫아둬도</span> 서버가 계속 조건을 평가합니다(지정가·SL/TP 와 동일).
-              단 평가 주기는 앱을 켜뒀을 때 약 1초, 닫아뒀을 때 약 1분(1분마다 몰아서 여러 번)입니다.
+              접속 중에는 약 2.5초마다, 앱을 닫으면 약 1분마다 확인합니다.
             </p>
           )}
         </div>
@@ -726,39 +695,41 @@ export default function OrderPanel({ mobileBarSlot = null }: { mobileBarSlot?: H
       {/* 레버리지 — 보유 포지션이 있으면 그 레버리지로 고정(청산 전까지 변경 불가) */}
       <div>
         <div className="mb-1 flex items-center justify-between">
-          <span className="text-xs text-muted">
+          <span className="text-sm font-semibold">
             레버리지{' '}
             <span
-              className="text-[10px] text-muted"
+              className="text-xs font-normal text-muted"
               title="원웨이 모드 — 한 코인엔 한 방향 포지션만 둡니다. 롱을 들고 숏을 주문하면 롱부터 줄이고, 다 닫은 뒤 남는 수량만 숏으로 엽니다(헷지 모드는 지원하지 않습니다)."
             >
-              · 크로스 · 원웨이
+              크로스 · 원웨이
             </span>
-            {existingPosition && <span className="ml-1 text-[10px] text-accent">(포지션 보유 중 고정)</span>}
+            {existingPosition && <span className="ml-1 text-xs text-accent">고정</span>}
           </span>
           {/* − / + 로 1x 씩(슬라이더로는 한 칸을 맞추기 어렵다) */}
-          <span className="flex shrink-0 items-center gap-0.5">
+          <span className="leverage-stepper">
             <button
               onClick={() => setLeverage((l) => Math.max(1, l - 1))}
               disabled={!!existingPosition || leverage <= 1}
               aria-label="레버리지 1 낮추기"
               className="rounded px-1.5 text-sm leading-5 text-muted transition hover:bg-panel2 hover:text-text disabled:opacity-30"
             >
-              −
+              <Minus size={14} />
             </button>
-            <span className="rounded bg-panel2 px-2 py-0.5 text-xs font-bold tabular-nums text-accent">크로스 {leverage}x</span>
+            <span className="w-10 text-center text-sm font-bold tabular-nums text-accent">{leverage}x</span>
             <button
               onClick={() => setLeverage((l) => Math.min(MAX_LEVERAGE, l + 1))}
               disabled={!!existingPosition || leverage >= MAX_LEVERAGE}
               aria-label="레버리지 1 높이기"
               className="rounded px-1.5 text-sm leading-5 text-muted transition hover:bg-panel2 hover:text-text disabled:opacity-30"
             >
-              +
+              <Plus size={14} />
             </button>
           </span>
         </div>
         <input
           type="range"
+          aria-label="레버리지"
+          style={{ '--fill': `${100 * (leverage - 1) / (MAX_LEVERAGE - 1)}%` } as React.CSSProperties}
           min={1}
           max={MAX_LEVERAGE}
           value={leverage}
@@ -766,15 +737,13 @@ export default function OrderPanel({ mobileBarSlot = null }: { mobileBarSlot?: H
           onChange={(e) => setLeverage(Number(e.target.value))}
           className="w-full accent-up disabled:opacity-40"
         />
-        <div className="mt-1 grid grid-cols-8 gap-0.5">
+        <div className="order-presets grid-cols-8">
           {LEVERAGE_PRESETS.map((v) => (
             <button
               key={v}
               onClick={() => setLeverage(v)}
               disabled={!!existingPosition}
-              className={`rounded py-0.5 text-[10px] font-semibold tabular-nums transition disabled:opacity-40 ${
-                leverage === v ? 'bg-elevated text-accent' : 'bg-panel2 text-muted hover:text-text'
-              }`}
+              aria-pressed={leverage === v}
             >
               {v}x
             </button>
@@ -785,10 +754,11 @@ export default function OrderPanel({ mobileBarSlot = null }: { mobileBarSlot?: H
       {/* 수량 */}
       <div>
         {standard && (
-          <>
-            <label className="mb-1 block text-xs text-muted">수량</label>
+          <div className="size-field">
+            <label className="mb-1.5 block text-sm font-semibold" htmlFor="trade-size">수량</label>
             <div className="flex items-center rounded-md bg-panel2 ring-1 ring-border focus-within:ring-elevated">
               <input
+                id="trade-size"
                 value={displaySize}
                 onChange={(e) => onSizeInput(e.target.value)}
                 inputMode="decimal"
@@ -798,16 +768,16 @@ export default function OrderPanel({ mobileBarSlot = null }: { mobileBarSlot?: H
                 onClick={toggleUnit}
                 disabled={!refPrice}
                 title="단위 전환"
-                className="mr-1 rounded px-2 py-1 text-xs font-semibold text-muted transition hover:bg-elevated hover:text-text disabled:opacity-40"
+                className="mr-1 flex shrink-0 items-center gap-2 rounded-md px-3 py-2 text-sm font-semibold hover:bg-elevated disabled:opacity-40"
               >
-                {unit === 'coin' ? coin : quote} ⇄
+                {unit === 'coin' ? coin : quote} <ArrowRightLeft size={14} className="text-muted" />
               </button>
             </div>
-          </>
+          </div>
         )}
         <div className={standard ? 'mt-1.5' : ''}>
           <div className="mb-1 flex items-center justify-between">
-            <span className="text-[10px] text-muted">비중(가용 기준)</span>
+            <span className="text-xs text-muted">가용 증거금 비중</span>
             <span
               className={`rounded bg-panel2 px-2 py-0.5 text-[11px] font-bold tabular-nums ${pct > 100 ? 'text-down' : 'text-accent'}`}
               title={pct > 100 ? '가용 증거금보다 많은 수량입니다 — 이대로면 증거금 부족으로 거부되거나 일부만 체결됩니다' : undefined}
@@ -817,6 +787,8 @@ export default function OrderPanel({ mobileBarSlot = null }: { mobileBarSlot?: H
           </div>
           <input
             type="range"
+            aria-label="가용 증거금 비중"
+            style={{ '--fill': `${Math.min(100, pct)}%` } as React.CSSProperties}
             min={0}
             max={100}
             value={Math.min(100, pct)}
@@ -824,15 +796,13 @@ export default function OrderPanel({ mobileBarSlot = null }: { mobileBarSlot?: H
             onChange={(e) => pickPct(Number(e.target.value))}
             className="w-full accent-up disabled:opacity-40"
           />
-          <div className="mt-1 grid grid-cols-5 gap-0.5">
+          <div className="order-presets grid-cols-5">
             {PCT_PRESETS.map((v) => (
               <button
                 key={v}
                 onClick={() => pickPct(v)}
                 disabled={!refPrice}
-                className={`rounded py-0.5 text-[10px] font-semibold tabular-nums transition disabled:opacity-40 ${
-                  pct === v ? 'bg-elevated text-accent' : 'bg-panel2 text-muted hover:text-text'
-                }`}
+                aria-pressed={pct === v}
               >
                 {v}%
               </button>
@@ -844,7 +814,7 @@ export default function OrderPanel({ mobileBarSlot = null }: { mobileBarSlot?: H
       {/* SL / TP (Standard 전용, 조건부 주문 제외 — 조건부는 진입만 예약) */}
       {standard && effectiveTab !== 'conditional' && (
         <div>
-          <label className="mb-1 flex cursor-pointer items-center gap-2 text-xs text-muted">
+          <label className="flex min-h-6 cursor-pointer items-center gap-2 text-[13px]">
             <input
               type="checkbox"
               checked={useSlTp}
@@ -879,7 +849,7 @@ export default function OrderPanel({ mobileBarSlot = null }: { mobileBarSlot?: H
       )}
 
       {/* 정보 */}
-      <div className="space-y-0.5 rounded-md bg-panel2 p-2 text-xs">
+      <div className="order-details space-y-1 border-t border-border pt-3 text-[13px]">
         {/* ⚠ 금액은 전부 fmtUsdShort — 고배율 대량 주문이면 명목가가 1e20 을 넘어 이 좁은 칸을 부순다.
             정확한 값은 title 툴팁으로 남긴다(§format.fmtUsdShort). */}
         {existingPosition && (
@@ -927,26 +897,14 @@ export default function OrderPanel({ mobileBarSlot = null }: { mobileBarSlot?: H
         </div>
       </div>
 
-      {/* 메시지 — PC 는 버튼 위 인라인(버튼이 패널 바닥에 붙어 있어 안 밀린다), 모바일은 토스트(끼워 넣으면 롱/숏 버튼이 밀려 오탭) */}
-      {desktop ? (
-        <>
-          {error && <p className="rounded-md bg-downDim px-2.5 py-1.5 text-xs text-down">{error}</p>}
-          {notice && <p className="rounded-md border border-border bg-panel2 px-2.5 py-1.5 text-xs text-text">{notice}</p>}
-        </>
-      ) : (
-        <TradeToasts error={error} notice={notice} />
+      {!desktop && <TradeToasts error={error} notice={notice} />}
+      {!useBar && (
+        <div className="order-submit sticky bottom-0 mt-auto space-y-2 bg-panel">
+          {error && <p role="alert" className="rounded-md bg-downDim px-2.5 py-1.5 text-xs text-down">{error}</p>}
+          {notice && <p role="status" className="rounded-md border border-border bg-panel2 px-2.5 py-1.5 text-xs text-text">{notice}</p>}
+          {listing.pending ? listingBox('py-2') : tradeButtons}
+        </div>
       )}
-
-      {/* 상장 예정 코인 — 롱/숏 대신 남은 시간(§ components/Listing.tsx). 모바일에서 아래 바가 있으면 거기에만 그린다(같은 버튼 두 벌 금지). */}
-      {!useBar &&
-        (listing.pending ? (
-          listingBox('mt-auto py-2')
-        ) : (
-          <div className="mt-auto grid grid-cols-2 gap-2">
-            {longBtn('py-2')}
-            {shortBtn('py-2')}
-          </div>
-        ))}
     </div>
   );
 }

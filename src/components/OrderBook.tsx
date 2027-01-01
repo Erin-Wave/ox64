@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { ArrowRightLeft } from 'lucide-react';
 import { orderbookStream, type OrderBookLevel, type OrderBookSnapshot } from '@/services/binanceWs';
 import { useMarketStore, precisionOf, selectLastPrice, selectLastTakerSide } from '@/store/useMarketStore';
 import { useChartStore } from '@/store/useChartStore';
@@ -21,9 +22,6 @@ const fmtTime = (ms: number) => {
   const p = (n: number) => String(n).padStart(2, '0');
   return `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
 };
-// 한 행의 높이(px). 행 마크업이 `leading-[14px]` + `py-px` 라 폰트 크기 설정과 무관하게 항상 16px 이다 —
-// 이 값으로 "설정한 개수만큼만" 높이를 잡는다(설정 개수를 바꿀 땐 행 마크업의 leading/padding 과 같이 볼 것).
-const ROW_PX = 16;
 
 /** 호가 목록 높이를 **실제 단계 수만큼** 줄이되(묶어보기·거래소 단계 상한으로 빈칸이 생기면 그만큼 체결이 올라온다),
  * 늘어날 땐 즉시 · 줄어들 땐 `holdMs` 동안 계속 적을 때만 줄인다 — 단계 수가 틱마다 9↔10 으로 흔들려도 패널이
@@ -182,6 +180,8 @@ export default function OrderBook() {
   // PC 에서 호가·체결 동시 표시(설정). 모바일은 폭이 좁아 항상 탭 — 그래서 화면 폭도 같이 본다.
   // ⚠ 훅 호출을 `&&` 뒤에 두면 안 된다(단축 평가로 렌더마다 호출 여부가 바뀌어 훅 순서가 깨진다).
   const desktop = useIsDesktop();
+  // 목록 전체와 개별 행은 반드시 같은 높이 기준을 쓴다. 폰에서는 지정가를 손가락으로 선택한다.
+  const rowHeight = (n: number) => `calc(var(--book-row) * ${n})`;
   const together = useChartStore((s) => s.bookTogether) && desktop;
   // 체결 목록 필터·틱 인디케이터(설정 → 전 심볼 공통).
   const filterOn = useChartStore((s) => s.tradeFilterOn);
@@ -270,7 +270,7 @@ export default function OrderBook() {
   const hRows = useStickyCount(Math.max(bids.length, asks.length), bookKey);
   const askRows = useStickyCount(asks.length, bookKey);
   const bidRows = useStickyCount(bids.length, bookKey);
-  const hgt = (n: number) => ({ height: Math.max(1, Math.min(rows, n)) * ROW_PX });
+  const hgt = (n: number) => ({ height: rowHeight(Math.max(1, Math.min(rows, n))) });
   const groupPrec = precisionFromTick(groupStep);
 
   // 체결 목록: 틱 방향을 원본에 붙인 뒤 필터를 걸고, 설정한 행 수만큼 자른다.
@@ -317,9 +317,8 @@ export default function OrderBook() {
   const tabBtn = (t: typeof tab, label: string) => (
     <button
       onClick={() => setTab(t)}
-      className={`rounded px-2 py-0.5 text-[11px] font-semibold transition ${
-        tab === t ? 'bg-elevated text-text' : 'text-muted hover:text-text'
-      }`}
+      className="panel-tab"
+      aria-pressed={tab === t}
     >
       {label}
     </button>
@@ -330,7 +329,7 @@ export default function OrderBook() {
     <button
       onClick={cycleGroup}
       title="클릭하면 묶어보기 단위가 10배씩 바뀝니다"
-      className="rounded px-1.5 py-0.5 text-[11px] text-muted transition hover:bg-panel2 hover:text-text"
+      className="book-control"
     >
       {fmtPrice(groupStep, groupPrec)}
     </button>
@@ -340,9 +339,9 @@ export default function OrderBook() {
     <button
       onClick={() => setBookUnit(bookUnit === 'qty' ? 'notional' : 'qty')}
       title={bookUnit === 'qty' ? `코인 수량(${baseOf(symbol)}) — 누르면 총금액(${quote})으로` : `총금액(${quote}) — 누르면 코인 수량(${baseOf(symbol)})으로`}
-      className="rounded px-1.5 py-0.5 text-[11px] font-semibold text-muted transition hover:bg-panel2 hover:text-text"
+      className="book-control"
     >
-      {bookUnit === 'qty' ? baseOf(symbol) : quote} ⇄
+      {bookUnit === 'qty' ? baseOf(symbol) : quote} <ArrowRightLeft size={12} />
     </button>
   );
   const bookTools = (
@@ -351,7 +350,15 @@ export default function OrderBook() {
       {groupBtn}
     </div>
   );
-  const sectionTitle = (label: string) => <span className="px-2 py-0.5 text-[11px] font-semibold text-text">{label}</span>;
+  const sectionTitle = (label: string) => <span className="px-2 py-1 text-sm font-semibold text-text">{label}</span>;
+  const qtyLabel = bookUnit === 'qty' ? '수량' : '금액';
+  const columns = (trading: boolean) => (
+    <div className="book-columns">
+      {trading ? <><span>시간</span><span>체결가</span><span>{qtyLabel}</span></>
+        : vertical ? <><span>가격 ({quote})</span><span>{qtyLabel}</span></>
+        : <><span>매수</span><span>{qtyLabel}</span><span>매도</span><span>{qtyLabel}</span></>}
+    </div>
+  );
 
   // 필터가 걸려 있으면 체결 탭에 뱃지로 알린다(목록이 비어도 "왜 비었는지"가 보이게). 누르면 즉시 해제.
   // ⚠ 거래대금 기준 필터 값은 **그 심볼의 결제통화** 단위다(원화 심볼이면 원).
@@ -409,8 +416,8 @@ ${
   // 아래 컴포넌트가 통째로 밀린다("height 와리가리" 제보). 호가 목록은 반대로 **실제 단계 수만큼 압축**한다
   // (묶어보기·거래소 단계 상한으로 생긴 빈칸은 쓸모없는 공간이라 그만큼 체결이 올라오게) — 대신 줄어들 땐
   // 잠깐 기다려 흔들림을 흡수한다(§ useStickyCount).
-  const listH = { height: rows * ROW_PX };
-  const MID_PX = 22; // 상하 배치의 가운데 현재가 줄
+  const listH = { height: rowHeight(rows) };
+  const MID_PX = desktop ? 28 : 40;
   // 새 체결마다 1씩 오르는 번호 — 체결 테이프 맨 앞 객체가 바뀔 때만 센다(같은 렌더를 두 번 해도 안 늘어난다).
   if (blinkRef.current.obj !== lastTrade) blinkRef.current = { obj: lastTrade, n: blinkRef.current.n + 1 };
   const blinkKey = blinkRef.current.n;
@@ -422,6 +429,7 @@ ${
     const fromRight = vertical || side === 'ask';
     const bar = side === 'bid' ? 'bg-upDim' : 'bg-downDim';
     const tip = [
+      dayRef != null ? `0시 대비 ${chgText(chgOf(l.price))}` : '',
       bookUnit === 'notional' ? `총금액 ${fmtMoney(v, quote)} ${quote} · 수량 ${fmtQty(l.qty)}` : '',
       l.mine ? `이 가격에 내 주문 ${fmtQty(l.mine)}` : '',
       isLast ? (l.phantom ? '마지막 체결가 — 지금 이 가격엔 남은 호가가 없습니다' : '마지막 체결가') : '',
@@ -433,7 +441,8 @@ ${
         key={l.price}
         onClick={() => pick(l.price)}
         title={tip || undefined}
-        className={`relative flex w-full items-center justify-between overflow-hidden rounded-sm px-1.5 py-px text-right leading-[14px] transition hover:bg-panel2 ${
+        style={{ height: 'var(--book-row)' }}
+        className={`relative flex w-full shrink-0 items-center justify-between overflow-hidden rounded-sm px-1 text-right leading-[14px] transition hover:bg-panel2 ${
           l.mine ? 'ring-1 ring-inset ring-accent/70' : ''
         }`}
       >
@@ -453,12 +462,12 @@ ${
           <span key={blinkKey} className="trade-blink pointer-events-none absolute inset-0 rounded-sm ring-1 ring-inset ring-text/80" />
         )}
         {/* ⚠ 좁으면 등락률이 먼저 잘린다(가격 칸 min-w-0 + overflow, 수량 칸 shrink-0) — 가격·수량은 항상 다 보이게 */}
-        <span className={`relative z-10 flex min-w-0 items-baseline gap-1 overflow-hidden whitespace-nowrap font-medium ${side === 'bid' ? 'text-up' : 'text-down'}`}>
+        <span className={`book-price relative z-10 flex min-w-0 items-baseline gap-x-1 overflow-hidden whitespace-nowrap font-semibold ${side === 'bid' ? 'text-up' : 'text-down'}`}>
           {!!l.mine && <span className="h-1 w-1 shrink-0 self-center rounded-full bg-accent" />}
-          {fmtPriceShort(l.price, groupPrec, 9)}
+          <span className="shrink-0" title={fmtPrice(l.price, groupPrec)}>{fmtPriceShort(l.price, groupPrec, 9)}</span>
           {/* 0시 기준가(전일 종가) 대비 등락률 — 가격 색(매수·매도 쪽)과 별개로 부호 색 */}
           {dayRef != null && (
-            <span className={chgColor(chgOf(l.price))}>{chgText(chgOf(l.price))}</span>
+            <span className={`shrink-0 text-[11px] font-normal opacity-90 ${chgColor(chgOf(l.price))}`}>{chgText(chgOf(l.price))}</span>
           )}
         </span>
         <span className={`relative z-10 shrink-0 pl-1 ${l.mine ? 'font-semibold text-accent' : 'text-muted'}`}>{l.phantom ? '—' : fmtVal(v)}</span>
@@ -466,7 +475,7 @@ ${
     );
   };
   const bookBody = !activeBook ? (
-    <div className="flex items-center justify-center text-muted" style={vertical ? { height: rows * ROW_PX * 2 + MID_PX } : listH}>
+    <div className="flex items-center justify-center text-muted" style={vertical ? { height: `calc(${rowHeight(rows * 2)} + ${MID_PX}px)` } : listH}>
       불러오는 중…
     </div>
   ) : vertical ? (
@@ -532,7 +541,8 @@ ${
             // 제각각 계산돼, 수량 자릿수가 바뀌면(604 vs 6,694) 가운데 가격이 좌우로 흔들렸다.
             <div
               key={`${t.time}-${i}`}
-              className="grid grid-cols-[auto_minmax(0,1fr)_minmax(0,1fr)] items-center gap-2 px-1.5 py-px leading-[14px]"
+              style={{ height: 'var(--book-row)' }}
+              className="grid grid-cols-[auto_minmax(0,1fr)_minmax(0,1fr)] items-center gap-2 px-1.5 leading-[14px]"
             >
               <span className="text-muted">{fmtTime(t.time)}</span>
               <span
@@ -594,24 +604,26 @@ ${
 
   if (together)
     return (
-      <div className="border-b border-border bg-panel p-1.5 text-[11px] md:border-b-0 md:border-t">
+      <div className="book-panel">
         <div className="mb-1 flex items-center gap-1">
           {sectionTitle('호가')}
           {bookTools}
         </div>
+        {columns(false)}
         {bookBody}
         <div className="mb-1 mt-1.5 flex items-center gap-1 border-t border-border pt-1.5">
           {sectionTitle('체결')}
           {powerBadge}
           <div className="ml-auto flex min-w-0 max-w-[70%] items-center">{filterBadge}</div>
         </div>
+        {columns(true)}
         {tradesBody}
       </div>
     );
 
   return (
-    <div className="border-b border-border bg-panel p-1.5 text-[11px] md:border-b-0 md:border-t">
-      <div className="mb-1 flex items-center gap-1">
+    <div className="book-panel">
+      <div className="panel-tabs">
         {tabBtn('book', '호가')}
         {tabBtn('trades', '체결')}
         {tab === 'trades' && powerBadge}
@@ -626,6 +638,7 @@ ${
         )}
       </div>
 
+      {columns(tab === 'trades')}
       {tab === 'book' ? bookBody : tradesBody}
     </div>
   );

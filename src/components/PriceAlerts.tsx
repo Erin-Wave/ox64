@@ -1,5 +1,4 @@
 import { useEffect, useState } from 'react';
-import { createPortal } from 'react-dom';
 import { useMarketStore, precisionOf } from '@/store/useMarketStore';
 import { useChartStore } from '@/store/useChartStore';
 import { fmtPrice } from '@/format';
@@ -94,8 +93,8 @@ export default function PriceAlerts() {
   }, []);
 
   if (items.length === 0) return null;
-  return createPortal(
-    <div className="pointer-events-none fixed inset-x-0 bottom-24 z-[48] flex flex-col items-center gap-1.5 px-4 md:bottom-auto md:top-14">
+  return (
+    <div className="price-alerts pointer-events-none inset-x-0 z-[48] flex flex-col items-center gap-1.5 px-4">
       {items.map((it) => (
         <button
           key={it.key}
@@ -109,7 +108,6 @@ export default function PriceAlerts() {
           🔔 {it.text}
         </button>
       ))}
-    </div>,
-    document.body,
+    </div>
   );
 }

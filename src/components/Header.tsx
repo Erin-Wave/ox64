@@ -1,8 +1,9 @@
-import { useState } from 'react';
+import { ArrowRightLeft, ChartCandlestick, ChevronDown, ChevronRight, LogOut, Menu, RotateCw, Settings2, Trophy, Wallet, X } from 'lucide-react';
+import { useEffect, useState } from 'react';
 import { useMarketStore, selectLastPrice, selectLastTakerSide, precisionOf } from '@/store/useMarketStore';
 import { useTradingStore } from '@/store/useTradingStore';
-import { fmtKrw, fmtMoneyShort, fmtPrice, fmtPriceShort, fmtUsd, fmtUsdShort } from '@/format';
-import { quoteOf } from '@/symbols';
+import { fmtKrw, fmtQty, fmtQtyShort, fmtPct, fmtMoneyShort, fmtPrice, fmtPriceShort, fmtUsd, fmtUsdShort } from '@/format';
+import { baseOf, quoteOf } from '@/symbols';
 import ConvertModal from './ConvertModal';
 import SymbolSelect from '@/components/SymbolSelect';
 import Logo from './Logo';
@@ -54,181 +55,154 @@ export default function Header({
   const priceColor = lastTakerSide === 'buy' ? 'text-up' : lastTakerSide === 'sell' ? 'text-down' : 'text-text';
   // 오늘 등락률 = 현재가 ÷ 0시 기준가(전일 종가) — 호가창 가격 옆 등락률과 같은 기준(업비트·빗썸 "전일대비", § useDayStats).
   // 받기는 호가창과 함께 한 번(useDayStats 캐시). 기준가를 아직 모르면 비운다.
-  const { ref: dayRef } = useDayStats(symbol);
+  const trades = useMarketStore((s) => s.recentTrades[symbol]);
+  const { ref: dayRef, power } = useDayStats(symbol, trades);
   const dayChg = lastPrice != null && dayRef ? ((lastPrice - dayRef) / dayRef) * 100 : null;
 
+  const prec = precisionOf(precisions, symbol);
+  const volume = power ? power.buy + power.sell : null;
+
+  useEffect(() => {
+    if (!showMenu) return;
+    const dismiss = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setShowMenu(false);
+    };
+    window.addEventListener('keydown', dismiss);
+    return () => window.removeEventListener('keydown', dismiss);
+  }, [showMenu]);
+
+  const fromMenu = (action: () => void) => () => {
+    setShowMenu(false);
+    action();
+  };
+
   return (
-    <header className="flex items-center justify-between gap-2 border-b border-border bg-panel px-2 py-1.5 sm:gap-3 sm:px-4 sm:py-2">
-      {/* 좌: (데스크톱) 로고 · 심볼 · 현재가/연결상태 — (모바일) 심볼 + 현재가·연결점만 한 줄 */}
-      <div className="flex min-w-0 items-center gap-1.5 sm:gap-4">
-        {/* 워드마크는 5:1 비율이라 높이만 주고 폭은 auto — 정사각형에 넣으면 찌그러진다(Logo.tsx 참고) */}
-        <Logo className="hidden h-[15px] w-auto shrink-0 text-text sm:block sm:h-[18px]" />
-        <div className="hidden h-6 w-px bg-border sm:block" />
+    <header className="trade-header">
+      <div className="brand-nav">
+        <Logo className="h-[18px] w-auto shrink-0 text-accent" />
+        <span className="flex h-full items-center gap-2 border-b-2 border-accent font-bold text-accent">
+          <ChartCandlestick size={18} /> 모의 거래
+        </span>
+        <button onClick={onOpenRank} className="flex h-full items-center gap-2 font-semibold text-muted hover:text-text">
+          <Trophy size={17} /> 랭킹
+        </button>
+      </div>
+
+      <div className="market-strip">
         <SymbolSelect />
-        {/* 연결 상태는 텍스트 없이 점 색으로만(초록=실시간, 회색=끊김) */}
-        <span
-          className={`flex min-w-0 items-center gap-1 truncate text-xs font-bold sm:text-[15px] ${priceColor}`}
-          title={lastPrice != null ? `${fmtPrice(lastPrice, precisionOf(precisions, symbol))} ${quoteOf(symbol)}` : undefined}
-        >
-          <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${connected ? 'bg-up' : 'bg-muted'}`} />
-          {/* 폰은 가격 아래 작게, PC 는 옆에 — 폰 헤더는 한 줄에 다 넣으면 가격이 잘린다 */}
-          <span className="flex min-w-0 flex-col leading-tight sm:flex-row sm:items-baseline sm:gap-2">
-            {/* 가격도 길면 축약 — OX 는 상한이 1e6 이지만 실제 코인/미래 코인까지 같은 규칙으로 둔다(§fmtPriceShort) */}
-            <span className="truncate">{lastPrice != null ? fmtPriceShort(lastPrice, precisionOf(precisions, symbol), 9) : '—'}</span>
-            {dayChg != null && (
-              <span
-                className={`text-[10px] font-semibold tabular-nums sm:text-xs ${dayChg >= 0 ? 'text-up' : 'text-down'}`}
-                title="오늘 등락률 — 전일 종가(한국시간 0시 가격) 대비"
-              >
-                {dayChg >= 0 ? '+' : ''}
-                {dayChg.toFixed(2)}%
-              </span>
-            )}
+        <div className="market-price">
+          <span className={`truncate font-bold ${priceColor}`}
+            title={lastPrice != null ? `${fmtPrice(lastPrice, prec)} ${quoteOf(symbol)}` : undefined}>
+            {lastPrice != null ? fmtPriceShort(lastPrice, prec, 9) : '—'}
           </span>
+          {dayChg != null && (
+            <span
+              className={`day-change ${dayChg >= 0 ? 'text-up' : 'text-down'}`}
+              title="오늘 등락률 · 한국시간 0시 가격 대비"
+            >
+              {dayChg >= 0 ? '+' : ''}{dayChg.toFixed(2)}%
+            </span>
+          )}
+        </div>
+        <dl className="market-stats">
+          <div>
+            <dt>0시 기준가</dt>
+            <dd title={dayRef == null ? undefined : fmtPrice(dayRef, prec)}>
+              {dayRef == null ? '—' : fmtPriceShort(dayRef, prec, 9)}
+            </dd>
+          </div>
+          <div>
+            <dt>오늘 거래량 ({baseOf(symbol)})</dt>
+            <dd title={volume == null ? undefined : fmtQty(volume)}>{volume == null ? '—' : fmtQtyShort(volume, 9)}</dd>
+          </div>
+          <div>
+            <dt>체결강도</dt>
+            <dd title={power?.pct == null ? undefined : `${fmtPct(power.pct, 2)}%`}>
+              {power?.pct == null ? '—' : `${power.pct >= 1e8 ? fmtUsdShort(power.pct, 8) : fmtPct(power.pct, 2)}%`}
+            </dd>
+          </div>
+        </dl>
+        <span className="connection" title={connected ? '실시간 시세 연결됨' : '시세 연결 대기 중'}>
+          <span className={`h-1.5 w-1.5 rounded-full ${connected ? 'bg-up' : 'bg-muted'}`} />
+          <span className="hidden md:inline">{connected ? '실시간' : '연결 대기'}</span>
         </span>
       </div>
 
-      {/* 우: 평가자산 · 리필 · (모바일)더보기 / (데스크톱)랭킹·설정·유저·로그아웃 */}
-      <div className="flex shrink-0 items-center gap-1.5 sm:gap-3">
-        <div className="flex flex-col items-end leading-none">
-          <span className="hidden text-[10px] text-muted sm:block">{hasKrw ? '총 평가자산' : '평가자산'}</span>
-          <span
-            className="mt-0 text-xs font-bold text-text sm:mt-0.5 sm:text-sm"
-            title={
-              hasKrw
-                ? `총 평가자산 ${fmtUsd(equity)} USDT (USDT 지갑 ${fmtUsd(wallets.USDT)} + 원화 지갑 ${fmtKrw(wallets.KRW)} KRW 환산)`
-                : `평가자산 ${fmtUsd(equity)} USDT`
-            }
-          >
-            {/* ⚠ 200배 + 무한 조건부로 1e30 까지 가는 값이라 그대로 두면 헤더가 통째로 밀린다(§format.fmtUsdShort) */}
-            {fmtUsdShort(equity, 9)}
-            <span className="ml-0.5 text-[10px] font-normal text-muted">USDT</span>
-          </span>
+      <div className="account-nav">
+        <Wallet size={18} className="hidden text-muted lg:block" />
+        <div className="account-value" title={hasKrw
+          ? `총 평가자산 ${fmtUsd(equity)} USDT (USDT 지갑 ${fmtUsd(wallets.USDT)} + 원화 지갑 ${fmtKrw(wallets.KRW)} KRW 환산)`
+          : `평가자산 ${fmtUsd(equity)} USDT`}>
+          <span>{hasKrw ? '총 평가자산' : '평가자산'}<span className="min-[375px]:hidden"> (USDT)</span></span>
+          <strong>{fmtUsdShort(equity, 9)} <small>USDT</small></strong>
         </div>
         {hasKrw && (
-          <div className="hidden flex-col items-end leading-none md:flex">
-            <span className="text-[10px] text-muted">원화 평가자산</span>
-            <span className="mt-0.5 text-sm font-bold text-text" title={`원화 지갑 평가자산 ${fmtKrw(wallets.KRW)} KRW`}>
-              {fmtMoneyShort(wallets.KRW, 'KRW', 9)}
-              <span className="ml-0.5 text-[10px] font-normal text-muted">KRW</span>
-            </span>
+          <div className="account-value hidden lg:flex" title={`원화 지갑 평가자산 ${fmtKrw(wallets.KRW)} KRW`}>
+            <span>원화 평가자산</span>
+            <strong>{fmtMoneyShort(wallets.KRW, 'KRW', 9)} <small>KRW</small></strong>
           </div>
         )}
-        {/* 환전 — 원화 마켓(BTC/KRW 등)은 원화 지갑으로 거래하므로 여기서 옮긴다 */}
-        <button
-          onClick={() => setShowConvert(true)}
-          title="USDT ↔ KRW 환전 (수수료 없음)"
-          className="hidden rounded-md bg-panel2 px-2 py-1.5 text-xs font-semibold text-text ring-1 ring-border transition hover:bg-elevated sm:block"
-        >
-          ⇄ 환전
+        <button onClick={() => setShowConvert(true)} title="USDT ↔ KRW 환전 (수수료 없음)"
+          className="hidden h-9 items-center gap-1.5 rounded-lg bg-panel2 px-3 text-sm font-semibold hover:bg-elevated md:flex">
+          <ArrowRightLeft size={15} /> 환전
         </button>
-
-        <button
-          onClick={() => refill()}
-          disabled={busy || refillsLeft <= 0 || !canRefill}
-          title={`평가자산이 0일 때만 가능(포지션이 없으면 1 USDT 미만) — 강제청산 등으로 자산이 바닥났을 때를 위한 안전망, 1일 최대 3회 (${refillsLeft}/3)`}
-          className="rounded-md bg-panel2 px-2 py-1.5 text-xs font-semibold text-accent ring-1 ring-border transition hover:bg-elevated disabled:opacity-40"
-        >
-          <span className="sm:hidden">🔄{refillsLeft}</span>
-          <span className="hidden sm:inline">+1만 리필 ({refillsLeft}/3)</span>
+        {canRefill && (
+          <button onClick={() => refill()} disabled={busy || refillsLeft <= 0}
+            className="hidden h-9 rounded-lg bg-accent/10 px-2 text-xs font-semibold text-accent disabled:opacity-50 md:block">
+            +1만 리필 ({refillsLeft}/3)
+          </button>
+        )}
+        <button onClick={onOpenSettings} aria-label="설정" title="설정"
+          className="hidden h-10 w-10 place-items-center rounded-lg text-muted hover:bg-panel2 hover:text-text md:grid">
+          <Settings2 size={20} />
         </button>
-
-        {/* 모바일: 랭킹/설정/유저/로그아웃을 더보기 메뉴로 묶음 */}
-        <div className="relative sm:hidden">
-          <button
-            onClick={() => setShowMenu((v) => !v)}
-            aria-label="더보기"
-            className="rounded-md bg-panel2 px-2 py-1.5 text-xs font-semibold text-text ring-1 ring-border transition hover:bg-elevated"
-          >
-            ⋯
+        <div className="relative">
+          <button onClick={() => setShowMenu((v) => !v)} aria-label="더보기" aria-expanded={showMenu}
+            className="account-toggle">
+            <Menu size={21} className="md:hidden" />
+            <span className="hidden h-8 w-8 place-items-center rounded-full bg-accent/10 font-bold text-accent md:grid">
+              {name?.slice(0, 1).toUpperCase()}
+            </span>
+            <span className="hidden max-w-[6rem] truncate text-sm font-semibold lg:block">{name}</span>
+            <ChevronDown size={15} className="hidden text-muted md:block" />
           </button>
           {showMenu && (
             <>
-              <div className="fixed inset-0 z-20" onClick={() => setShowMenu(false)} />
-              <div className="absolute right-0 top-full z-30 mt-1 w-40 overflow-hidden rounded-lg border border-border bg-panel shadow-2xl">
-                <button
-                  onClick={() => {
-                    onOpenVip();
-                    setShowMenu(false);
-                  }}
-                  className="w-full border-b border-border px-3 py-2 text-left transition hover:bg-panel2"
-                >
-                  <div className="flex items-center gap-1.5 text-xs font-medium text-text">
+              <div className="fixed inset-0 z-30 bg-black/50 md:bg-transparent" onClick={() => setShowMenu(false)} />
+              <div role="dialog" aria-label="계정 메뉴" className="account-menu">
+                <div className="mb-2 flex items-center justify-between px-2 md:hidden">
+                  <Logo className="h-[15px] w-auto text-accent" />
+                  <button onClick={() => setShowMenu(false)} aria-label="닫기"><X size={19} /></button>
+                </div>
+                <button className="w-full rounded-lg bg-panel2 px-3 py-3 text-left" onClick={fromMenu(onOpenVip)}>
+                  <span className="flex items-center gap-2 text-sm font-bold">
                     <span className="truncate">{name}</span>
-                    <VipBadge tier={vipTier} />
-                  </div>
-                  {/* 다음 등급까지 얼마나 왔는지 한눈에 — 자세한 건 눌러서 모달로 */}
-                  <div className="mt-1 h-1 w-full overflow-hidden rounded-full bg-elevated">
-                    <div className="h-full rounded-full bg-accent" style={{ width: `${vipProgress * 100}%` }} />
-                  </div>
+                    <VipBadge tier={vipTier} feeRate={feeRate} nextAt={vipNextAt} totalVolume={totalVolume} />
+                    <ChevronRight size={16} className="ml-auto text-muted" />
+                  </span>
+                  <span className="mt-2 block h-1 overflow-hidden rounded-full bg-elevated">
+                    <span className="block h-full rounded-full bg-accent" style={{ width: `${vipProgress * 100}%` }} />
+                  </span>
                 </button>
-                <button
-                  onClick={() => {
-                    setShowConvert(true);
-                    setShowMenu(false);
-                  }}
-                  className="flex w-full items-center gap-2 px-3 py-2 text-xs text-text transition hover:bg-panel2"
-                >
-                  ⇄ 환전{hasKrw ? ` · ${fmtMoneyShort(wallets.KRW, 'KRW', 9)} KRW` : ''}
-                </button>
-                <button
-                  onClick={() => {
-                    onOpenRank();
-                    setShowMenu(false);
-                  }}
-                  className="flex w-full items-center gap-2 px-3 py-2 text-xs text-text transition hover:bg-panel2"
-                >
-                  🏆 랭킹
-                </button>
-                <button
-                  onClick={() => {
-                    onOpenSettings();
-                    setShowMenu(false);
-                  }}
-                  className="flex w-full items-center gap-2 px-3 py-2 text-xs text-text transition hover:bg-panel2"
-                >
-                  ⚙️ 설정
-                </button>
-                <button
-                  onClick={() => logout()}
-                  className="flex w-full items-center gap-2 border-t border-border px-3 py-2 text-xs text-muted transition hover:bg-panel2 hover:text-text"
-                >
-                  로그아웃
-                </button>
+                <div className="menu-items">
+                  <button onClick={fromMenu(() => setShowConvert(true))}>
+                    <ArrowRightLeft /> 환전
+                    {hasKrw && <span className="ml-auto text-xs text-muted" title={fmtKrw(wallets.KRW)}>{fmtMoneyShort(wallets.KRW, 'KRW', 9)} KRW</span>}
+                  </button>
+                  <button onClick={fromMenu(refill)} disabled={busy || refillsLeft <= 0 || !canRefill}
+                    title="평가자산이 0 이하일 때 가능 (포지션이 없으면 1 USDT 미만)">
+                    <RotateCw /> 10,000 USDT 리필 <span className="ml-auto text-xs">{refillsLeft}/3</span>
+                  </button>
+                  <button onClick={fromMenu(onOpenRank)}><Trophy /> 랭킹</button>
+                  <button onClick={fromMenu(onOpenSettings)}><Settings2 /> 설정</button>
+                  <button onClick={fromMenu(logout)} className="border-t border-border text-muted"><LogOut /> 로그아웃</button>
+                </div>
               </div>
             </>
           )}
         </div>
-
-        {/* 데스크톱: 기존 개별 버튼 레이아웃 */}
-        <div className="hidden items-center gap-2 sm:flex">
-          <button
-            onClick={onOpenRank}
-            className="rounded-md bg-panel2 px-3 py-1.5 text-xs font-semibold text-text ring-1 ring-border transition hover:bg-elevated"
-          >
-            🏆 랭킹
-          </button>
-          <button
-            onClick={onOpenSettings}
-            aria-label="설정"
-            className="rounded-md bg-panel2 px-2.5 py-1.5 text-xs font-semibold text-text ring-1 ring-border transition hover:bg-elevated"
-          >
-            ⚙️
-          </button>
-          <div className="flex items-center gap-2">
-            <span className="flex h-7 w-7 items-center justify-center rounded-full bg-elevated text-xs font-bold text-text">
-              {name ? name.slice(0, 1).toUpperCase() : '?'}
-            </span>
-            <span className="max-w-[80px] truncate text-sm font-medium text-text">{name}</span>
-            <VipBadge tier={vipTier} feeRate={feeRate} nextAt={vipNextAt} totalVolume={totalVolume} onClick={onOpenVip} />
-          </div>
-          <button
-            onClick={() => logout()}
-            className="rounded-md px-2 py-1.5 text-xs text-muted transition hover:text-text"
-          >
-            로그아웃
-          </button>
-        </div>
+        <VipBadge tier={vipTier} feeRate={feeRate} nextAt={vipNextAt} totalVolume={totalVolume}
+          className="hidden md:block" onClick={onOpenVip} />
       </div>
       {showConvert && <ConvertModal onClose={() => setShowConvert(false)} />}
     </header>

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { Inbox } from 'lucide-react';
 import { useMarketStore, precisionOf } from '@/store/useMarketStore';
 import { useSettingsStore } from '@/store/useSettingsStore';
 import { useTradingStore, queuedEntryCount } from '@/store/useTradingStore';
@@ -82,6 +83,10 @@ export default function PositionsPanel() {
   const desktop = useIsDesktop();
 
   const [tab, setTab] = useState<Tab>('positions');
+  // 간편 모드에는 지정가와 조건부 탭이 없다. 숨겨진 탭의 목록만 남지 않게 한다.
+  useEffect(() => {
+    if (!standard && (tab === 'pending' || tab === 'conditional')) setTab('positions');
+  }, [standard, tab]);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editSl, setEditSl] = useState('');
   const [editTp, setEditTp] = useState('');
@@ -280,14 +285,13 @@ export default function PositionsPanel() {
     return p.entryPrice - ((q === 'KRW' ? krwBalance : balance) + walletMargin + others) / (p.size * dir);
   };
 
-  const tabBtn = (t: Tab, label: string) => (
+  const tabBtn = (t: Tab, label: string, count?: number) => (
     <button
       onClick={() => setTab(t)}
-      className={`shrink-0 rounded px-2 py-1 text-xs font-semibold transition ${
-        tab === t ? 'bg-elevated text-text' : 'text-muted hover:text-text'
-      }`}
+      aria-pressed={tab === t}
+      className="panel-tab"
     >
-      {label}
+      {label}{count != null && <span className="tab-count">{count}</span>}
     </button>
   );
 
@@ -761,18 +765,23 @@ export default function PositionsPanel() {
     };
   };
 
-  const empty = (text: string) => <div className="flex flex-1 items-center justify-center p-6 text-xs text-muted">{text}</div>;
+  const empty = (text: string) => (
+    <div className="flex flex-1 flex-col items-center justify-center gap-3 py-5 text-sm text-muted">
+      <Inbox size={32} className="opacity-60" />
+      {text}
+    </div>
+  );
   /** 모바일 카드 목록 — 카드 사이 구분선, 탭 패널 안에서 세로로만 흐른다(좌우 스크롤 없음). */
-  const cardList = (children: ReactNode) => <div className="flex-1 divide-y divide-border/60 overflow-y-auto text-xs">{children}</div>;
+  const cardList = (children: ReactNode) => <div className="trade-cards flex-1 divide-y divide-border/60 text-sm">{children}</div>;
 
   return (
-    <div className="flex h-full flex-col">
+    <div className={`flex flex-col ${desktop ? 'h-full' : ''}`}>
       {/* 탭 헤더 — 좁으면 탭 줄만 가로로 넘긴다(목록은 넘기지 않는다) */}
-      <div className="no-scrollbar flex items-center gap-1 overflow-x-auto border-b border-border px-2 py-1.5">
-        {tabBtn('positions', `포지션 (${positions.length})`)}
-        {standard && tabBtn('pending', `미체결 (${pendingOrders.length})`)}
-        {standard && tabBtn('conditional', `조건부 (${conditionalOrders.length})`)}
-        {tabBtn('history', '주문내역')}
+      <div className="panel-tabs no-scrollbar overflow-x-auto">
+        {tabBtn('positions', '포지션', positions.length)}
+        {standard && tabBtn('pending', '미체결', pendingOrders.length)}
+        {standard && tabBtn('conditional', '조건부', conditionalOrders.length)}
+        {tabBtn('history', '주문 내역')}
       </div>
 
       {/* 포지션 요약 — 지갑별 미실현 합계 + 전부 시장가 청산(거래소의 "모두 청산"). 실수 방지로 확인창. PC·모바일 공통 한 줄. */}

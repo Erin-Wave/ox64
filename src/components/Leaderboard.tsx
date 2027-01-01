@@ -1,9 +1,11 @@
+import { Trophy } from 'lucide-react';
+import TradeDialog from './TradeDialog';
 import { useEffect, useState } from 'react';
 import { api, type LeaderRow, type FeeRevenue } from '@/services/api';
 import { fmtUsd, fmtKor, fmtUsdShort } from '@/format';
 import VipBadge from './VipBadge';
 
-const MEDAL = ['🥇', '🥈', '🥉'];
+const PODIUM = ['text-[#ffbd36]', 'text-muted', 'text-[#d48241]'];
 
 /** 친구들 자산(equity) 순위. 열려 있는 동안 5초마다 갱신. */
 export default function Leaderboard({ onClose }: { onClose: () => void }) {
@@ -35,94 +37,77 @@ export default function Leaderboard({ onClose }: { onClose: () => void }) {
   }, []);
 
   return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 px-4 backdrop-blur-sm"
-      onClick={onClose}
-    >
-      <div
-        className="w-full max-w-md rounded-2xl border border-border bg-panel shadow-2xl"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="flex items-center justify-between border-b border-border px-5 py-3.5">
-          <h2 className="text-base font-extrabold">🏆 랭킹</h2>
-          <button
-            onClick={onClose}
-            className="rounded-md px-2 py-1 text-sm text-muted transition hover:text-text"
-          >
-            ✕
-          </button>
+    <TradeDialog title="친구 랭킹" icon={Trophy} onClose={onClose}>
+      <div className="p-3">
+        <div className="mb-2 flex items-center justify-between px-2 text-xs text-muted">
+          <span>순위 · 닉네임</span>
+          <span>평가자산 / 미실현 손익 (USDT)</span>
         </div>
+        {err && <p className="px-3 py-2 text-xs text-down">{err}</p>}
 
-        {/* 거래소가 수수료로 벌어들인 총액 — 봇이 물량 대부분을 만들어서 섞으면 의미가 흐려지므로 분리 표기 */}
-        {revenue && (
-          <div className="border-b border-border bg-panel2 px-5 py-2.5">
-            <div className="flex items-baseline justify-between gap-2">
-              <span className="shrink-0 text-[11px] text-muted">🏦 거래소 수수료 수익</span>
-              <span
-                className="truncate text-sm font-extrabold text-accent"
-                title={`${fmtUsd(revenue.total)} USDT`}
-              >
-                {fmtUsdShort(revenue.total, 9)} USDT
-              </span>
-            </div>
-            <div className="mt-0.5 truncate text-[10px] text-muted">
-              유저 <span title={fmtUsd(revenue.fromUsers)}>{fmtUsdShort(revenue.fromUsers, 9)}</span> · 봇{' '}
-              <span title={fmtUsd(revenue.fromBots)}>{fmtUsdShort(revenue.fromBots, 9)}</span> · 누적 거래대금{' '}
-              {fmtKor(revenue.volume)}
-            </div>
-          </div>
+        {rows.length === 0 && !err && (
+          <p className="py-8 text-center text-xs text-muted">불러오는 중…</p>
         )}
 
-        <div className="max-h-[70vh] overflow-auto p-2">
-          {err && <p className="px-3 py-2 text-xs text-down">{err}</p>}
-
-          {rows.length === 0 && !err && (
-            <p className="py-8 text-center text-xs text-muted">불러오는 중…</p>
-          )}
-
-          <ul className="space-y-1">
-            {rows.map((r, i) => (
-              <li
-                key={r.name}
-                className={`flex items-center gap-3 rounded-lg px-3 py-2.5 ${
-                  r.isMe ? 'bg-panel2 ring-1 ring-accent/40' : 'hover:bg-panel2'
-                }`}
-              >
-                <span className="w-6 text-center text-sm font-bold text-muted">
-                  {MEDAL[i] ?? i + 1}
-                </span>
-                <span className="flex h-8 w-8 items-center justify-center rounded-full bg-elevated text-sm font-bold">
-                  {r.name.slice(0, 1).toUpperCase()}
-                </span>
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-1.5 text-sm font-semibold text-text">
-                    <span className="truncate">{r.name}</span>
-                    <VipBadge tier={r.vipTier ?? 0} />
-                    {r.isMe && <span className="shrink-0 text-[10px] font-normal text-accent">(나)</span>}
-                  </div>
-                  <div className="text-[11px] text-muted">
-                    포지션 {r.openCount}개
-                  </div>
+        <ul className="space-y-1">
+          {rows.map((r, i) => (
+            <li
+              key={r.name}
+              className={`flex items-center gap-2 rounded-lg px-2 py-3 ${
+                r.isMe ? 'bg-accent/5 ring-1 ring-accent/40' : 'hover:bg-panel2'
+              }`}
+            >
+              <span className={`w-5 shrink-0 text-center text-base font-bold ${PODIUM[i] ?? 'text-muted'}`}>
+                {i + 1}
+              </span>
+              <span className="hidden h-8 w-8 shrink-0 items-center justify-center rounded-full bg-elevated text-sm font-bold min-[420px]:flex">
+                {r.name.slice(0, 1).toUpperCase()}
+              </span>
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-1.5 text-sm font-semibold text-text">
+                  <span className="truncate">{r.name}</span>
+                  <VipBadge tier={r.vipTier ?? 0} />
+                  {r.isMe && <span className="shrink-0 text-[10px] font-normal text-accent">(나)</span>}
                 </div>
-                <div className="shrink-0 text-right">
-                  <div className="text-sm font-bold text-text" title={`${fmtUsd(r.equity)} USDT`}>
-                    {fmtUsdShort(r.equity)}
-                  </div>
-                  <div
-                    className={`text-[11px] ${r.unrealized >= 0 ? 'text-up' : 'text-down'}`}
-                    title={`미실현 ${fmtUsd(r.unrealized)} USDT`}
-                  >
-                    {r.unrealized >= 0 ? '+' : ''}
-                    {fmtUsdShort(r.unrealized)}
-                  </div>
+                <div className="text-[11px] text-muted">
+                  포지션 {r.openCount}개
                 </div>
-              </li>
-            ))}
-          </ul>
-        </div>
+              </div>
+              <div className="shrink-0 text-right">
+                <div className="text-sm font-bold text-text" title={`${fmtUsd(r.equity)} USDT`}>
+                  {fmtUsdShort(r.equity, 9)}
+                </div>
+                <div
+                  className={`text-[11px] ${r.unrealized >= 0 ? 'text-up' : 'text-down'}`}
+                  title={`미실현 ${fmtUsd(r.unrealized)} USDT`}
+                >
+                  {r.unrealized >= 0 ? '+' : ''}
+                  {fmtUsdShort(r.unrealized, 9)}
+                </div>
+              </div>
+            </li>
+          ))}
+        </ul>
       </div>
-    </div>
+      {/* 거래소가 수수료로 벌어들인 총액 — 봇이 물량 대부분을 만들어서 섞으면 의미가 흐려지므로 분리 표기 */}
+      {revenue && (
+        <div className="border-t border-border bg-panel2 px-5 py-4">
+          <div className="flex items-baseline justify-between gap-2">
+            <span className="shrink-0 text-xs text-muted">거래소 수수료 수익</span>
+            <span
+              className="truncate text-sm font-extrabold text-accent"
+              title={`${fmtUsd(revenue.total)} USDT`}
+            >
+              {fmtUsdShort(revenue.total, 9)} USDT
+            </span>
+          </div>
+          <div className="mt-0.5 truncate text-[10px] text-muted">
+            유저 <span title={fmtUsd(revenue.fromUsers)}>{fmtUsdShort(revenue.fromUsers, 9)}</span> · 봇{' '}
+            <span title={fmtUsd(revenue.fromBots)}>{fmtUsdShort(revenue.fromBots, 9)}</span> · 누적 거래대금{' '}
+            {fmtKor(revenue.volume)}
+          </div>
+        </div>
+      )}
+    </TradeDialog>
   );
 }
