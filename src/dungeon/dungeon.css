@@ -1,0 +1,69 @@
+.d-join,.d-party{display:grid;gap:18px}
+.d-join .arc-section{margin-top:6px}
+.d-join .arc-section span,.d-join-actions h2,.d-party h2{display:flex;gap:9px;align-items:center}
+.d-join-actions{display:grid;grid-template-columns:1fr 1fr;gap:18px}
+.d-join-actions section{display:flex;flex-direction:column;padding:26px;border-radius:16px;background:var(--surface);border:1px solid var(--line)}
+.d-join-actions section:first-child{background:linear-gradient(105deg,rgb(var(--color-accent)/.12),transparent),var(--surface)}
+.d-join-actions h2,.d-party h2{font-weight:700;font-size:18px}
+.d-join-actions svg,.d-party h2 svg{color:var(--primary)}
+.d-join-actions p{font-size:14px;color:var(--sub);margin:9px 0 22px;line-height:1.55;flex:1}
+.d-join-actions input,.d-join-actions button{min-width:0;min-height:50px;font-size:16px;border-radius:10px}
+.d-join-actions input{text-align:left;letter-spacing:.14em;padding-left:18px}
+.d-join-actions input:focus-visible{outline:2px solid var(--primary)}
+.d-join-actions input::placeholder{letter-spacing:.025em}
+.d-join-actions input+button{color:var(--primary);min-width:80px}
+.d-rules>button{font-size:16px;min-height:54px}
+.d-rules>div{font-size:14px;line-height:1.65}
+.d-party{max-width:1080px;margin:auto}
+.d-code{background:linear-gradient(100deg,rgb(var(--color-accent)/.15),transparent),var(--surface)}
+.d-code p:first-child{font-size:13px}
+.d-code button{min-height:42px;padding:8px 14px;color:var(--primary);font-size:14px}
+.d-party .grid{gap:12px}
+.d-party .grid button{gap:7px;border-radius:12px;padding:16px;line-height:1.5}
+.d-party .grid button[aria-pressed=true]{box-shadow:inset 0 0 0 1px var(--primary);background:rgb(var(--color-accent)/.11)}
+.d-party .grid button>span:first-child,.d-party .grid button>span:first-child>span:first-child{font-size:16px}
+.d-party .grid button>span:not(:first-child),.d-party h2+p,.d-party li{font-size:13px}
+.d-party li{overflow-wrap:anywhere;gap:6px}
+.d-party .d-start{font-size:16px;min-height:52px}
+.d-run{max-width:900px}
+.d-clock{position:sticky;top:0;z-index:5;box-shadow:0 4px 16px #0002}
+.d-clock .font-mono{font-family:'Proxima Nova',sans-serif;font-size:24px}
+.d-event{background:linear-gradient(115deg,rgb(var(--color-accent)/.09),transparent),var(--surface)}
+.d-hand button:not([data-size]){min-height:42px;font-size:14px}
+.d-run [data-size=md]{width:66px;height:91px;gap:5px;border-radius:10px;background-image:linear-gradient(160deg,#ffffff14,transparent);border:1px solid currentColor}
+.d-run [data-size=md][aria-pressed=true]{outline:2px solid var(--primary);outline-offset:2px}
+.d-run .text-xs{font-size:14px}
+.d-run .text-sm{font-size:15px}
+.d-run .text-\[11px\]{font-size:12px}
+[data-theme=light] .dungeon :is(.d-party,.d-run) span[style*="color:"]{filter:brightness(.65)}
+[data-theme=light] .d-run [data-size]{background-color:#191929!important}
+@media(max-width:760px){
+  .d-join,.d-party{gap:12px}
+  .d-join-actions{grid-template-columns:minmax(0,1fr);gap:12px}
+  .d-join-actions section,.d-party>div:not(.d-rules){padding:16px}
+  .d-join-actions h2,.d-party h2{font-size:16px}
+  .d-join-actions h2 svg{width:20px}
+  .d-join-actions p{margin:5px 0 13px;font-size:13px}
+  .d-join-actions input,.d-join-actions button{min-height:46px}
+  .d-join-actions input+button{min-width:68px}
+  .d-join .arc-section{margin:2px 0}
+  .d-rules>div{padding:15px;font-size:13px}
+  .d-rules>button{padding:14px;font-size:14px}
+  .d-party .grid{gap:8px}
+  .d-party .grid button{padding:12px;gap:4px}
+  .d-party .grid button>span:not(:first-child){font-size:12px}
+  .d-party .d-start{position:sticky;bottom:max(10px,env(safe-area-inset-bottom));font-size:14px;box-shadow:0 4px 12px #0004}
+  .dungeon .d-party .d-start:disabled{opacity:1;color:var(--sub);background:var(--lift);border:1px solid var(--line)}
+  .d-run{gap:9px}
+  .d-run :is(.d-event,.d-hand,.d-clock){padding:12px}
+  .d-run .d-clock{gap:6px}
+  .d-run .d-clock>div:first-child{flex-wrap:wrap;gap:4px 10px}
+  .d-run [data-size=md]{width:clamp(44px,14.2vw,66px);height:76px;gap:3px}
+  .d-run .text-xs{font-size:12px}
+}
+@media(max-width:370px){
+  .d-party .d-code{padding:12px;gap:3px}
+  .d-code button{padding-inline:8px}
+  .d-code .text-2xl{font-size:20px}
+}
+@media(max-height:520px){.d-clock{position:static}}

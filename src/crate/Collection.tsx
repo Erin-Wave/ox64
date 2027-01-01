@@ -23,8 +23,8 @@ export default function Collection() {
   }, 0);
 
   return (
-    <section className="rounded-2xl border border-border bg-panel p-4">
-      <button onClick={() => setOpen(!open)} className="flex w-full items-baseline justify-between text-left">
+    <section id="book" className="rounded-2xl border border-border bg-panel p-4">
+      <button aria-expanded={open} onClick={() => setOpen(!open)} className="flex w-full items-baseline justify-between text-left">
         <h2 className="text-sm font-bold">
           도감 <span className="ml-1.5 font-normal text-muted">{found}/{total}</span>
         </h2>

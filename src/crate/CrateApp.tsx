@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
-import Logo from '@/components/Logo';
+import { Cover, GameBar } from '@/arcade/Arcade';
+import { Award, Backpack, BookOpen, Coins, Gift, PackageOpen, Store, Trophy } from 'lucide-react';
 import CrateLogin from './CrateLogin';
 import OpenStage from './OpenStage';
 import Shop, { JackpotBanner } from './Shop';
@@ -74,60 +75,31 @@ function CrateGame() {
   }, [achieveQueue, popAchievement]);
 
   return (
-    <div className="flex min-h-screen flex-col bg-bg text-text">
-      <header className="sticky top-0 z-30 flex items-center justify-between gap-2 border-b border-border bg-panel px-3 py-2.5 sm:px-4">
-        <div className="flex min-w-0 items-center gap-2">
-          <Logo className="hidden h-5 w-auto text-text sm:block" />
-          <span className="truncate text-sm font-bold">📦 상자깡</span>
-        </div>
-        <div className="flex items-center gap-2 text-xs">
-          <span
-            className="shrink-0 rounded-full bg-panel2 px-3 py-1.5 font-bold tabular-nums text-accent"
-            title={`골드 ${Math.round(coins).toLocaleString()} G`}
-          >
-            {fmtG(coins)} G
-          </span>
-          <span
-            className="hidden shrink-0 text-muted sm:inline"
-            title={`총자산 = 골드 + 재료 ${Math.round(invValue).toLocaleString()} G + 안 깐 상자`}
-          >
-            총 {fmtG(netWorth)}
-          </span>
-          <button
-            onClick={() => setAchv(true)}
-            title="업적 — 조건을 채우면 자동 지급"
-            className="shrink-0 rounded-md bg-panel2 px-2 py-1 font-bold text-muted ring-1 ring-border transition hover:text-text"
-          >
-            🏅<span className="ml-1 hidden sm:inline">업적</span>
-          </button>
-          <button
-            onClick={() => setBoard(true)}
-            title="소지 골드 순위 (5초마다 갱신)"
-            className="shrink-0 rounded-md bg-panel2 px-2 py-1 font-bold text-muted ring-1 ring-border transition hover:text-text"
-          >
-            🏆<span className="ml-1 hidden sm:inline">랭킹</span>
-          </button>
-          <a href="/" className="shrink-0 text-muted underline decoration-dotted underline-offset-2 hover:text-text">
-            트레이딩
-          </a>
-          <button onClick={() => logout()} className="shrink-0 text-muted hover:text-text">
-            로그아웃
-          </button>
-        </div>
-      </header>
-
-      <main className="mx-auto flex w-full max-w-5xl flex-1 flex-col gap-3 px-3 py-4 sm:px-4">
+    <div className="arcade arc-game crate" data-game="crate">
+      <GameBar game="crate" logout={logout}>
+        <span className="arc-balance" title={`골드 ${Math.round(coins).toLocaleString()} G`}><Coins size={18} />{fmtG(coins)} G</span>
+        <button type="button" aria-label="업적" title="업적" onClick={() => setAchv(true)}><Award size={21} /></button>
+        <button type="button" aria-label="랭킹" title="소지 골드 순위" onClick={() => setBoard(true)}><Trophy size={19} /></button>
+      </GameBar>
+      <main className="crate-main">
+        <Cover game="crate">
+          <div className="crate-worth" title={`골드 + 재료 ${Math.round(invValue).toLocaleString()} G + 안 깐 상자`}>
+            총자산 <strong>{fmtG(netWorth)} G</strong><span>개봉 {stats.opened.toLocaleString()}회</span>
+          </div>
+        </Cover>
+        <nav className="crate-jump" aria-label="상자깡 바로가기">
+          <a href="#boxes"><PackageOpen />개봉</a><a href="#shop"><Store />상점</a>
+          <a href="#inventory"><Backpack />재료</a><a href="#book"><BookOpen />도감</a>
+        </nav>
         {/*
           회생 안내 — 이 게임은 상자만 까면 회수율이 70% 라 **가난할수록 회복이 구조적으로 어렵다**
           (머지하려면 같은 재료 2개가 필요한데 상자를 조금밖에 못 까면 재료가 안 모인다). 그래서
           지원은 골드가 아니라 **상자로** 주고, 파산했을 땐 여러 번 받을 수 있게 한다.
         */}
         {dailyReady && (
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-accent/10 px-3.5 py-2.5 text-xs ring-1 ring-accent/30">
-            <span>
-              🎁 <b>오늘의 지원</b>이 도착했습니다 — Lv1 상자 {limits.dailyCrates}개 + {limits.dailyCoins.toLocaleString()} G
-              <span className="ml-1.5 text-muted">(매일 한 번, 누구나)</span>
-            </span>
+          <div className="crate-daily">
+            <Gift size={22} />
+            <div><b>오늘의 지원</b> <span>Lv1 상자 {limits.dailyCrates}개 + {limits.dailyCoins.toLocaleString()} G</span></div>
             <button
               onClick={() => refill()}
               disabled={busy}
@@ -165,12 +137,13 @@ function CrateGame() {
           효과는 서버가 드롭·가격에 이미 적용해서 내려주고 여기는 무엇이 걸렸는지만 보여준다.
         */}
         {event && (
-          <div className="rounded-xl border border-accent/40 bg-accent/10 px-3.5 py-2.5">
+          <div className="crate-event rounded-xl border border-border bg-panel px-3.5 py-2.5">
             <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
               <span className="text-lg leading-none">{event.emoji}</span>
               <b className="text-accent">오늘은 {event.label}</b>
               <span className="text-muted">{event.desc}</span>
               <button
+                aria-expanded={weekOpen}
                 onClick={() => setWeekOpen(!weekOpen)}
                 className="ml-auto shrink-0 text-[11px] text-muted underline decoration-dotted underline-offset-2 hover:text-text"
               >
@@ -195,7 +168,7 @@ function CrateGame() {
 
         <OpenStage />
 
-        <div className="grid gap-3 lg:grid-cols-2">
+        <div className="crate-columns grid gap-4 lg:grid-cols-2">
           <div className="flex flex-col gap-3">
             <Shop />
             <JackpotBanner />

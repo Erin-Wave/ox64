@@ -45,17 +45,23 @@ const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&
 export function tfDeniedPage(v: Extract<Viewer, { ok: false }>): Response {
   const msg =
     v.status === 401
-      ? 'ox64 에 로그인해야 볼 수 있습니다. 로그인한 뒤 이 주소를 다시 열어 주세요.'
-      : `지금 계정(${esc(v.name ?? '')})으로는 볼 수 없습니다.`;
+      ? '허용된 ox64 계정으로 로그인한 뒤 이 페이지를 다시 열어 주세요.'
+      : `현재 계정(${esc(v.name ?? '')})에는 봇 현황을 볼 권한이 없습니다.`;
   const html = `<!doctype html><html lang="ko"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex, nofollow">
 <meta name="color-scheme" content="dark"><title>TradFi</title>
-<style>body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#0B0F14;color:#E6EDF3;
-font-family:'Segoe UI','Malgun Gothic','Apple SD Gothic Neo',sans-serif}.c{max-width:360px;padding:28px 24px;margin:16px;
-background:#151B23;border:1px solid #263040;border-radius:14px;text-align:center}h1{font-size:18px;margin:0 0 10px}
-p{font-size:14px;line-height:1.6;color:#9AA7B4;margin:0 0 18px}a{display:inline-block;padding:9px 18px;border-radius:9px;
-background:#2DD4BF;color:#0B0F14;font-weight:600;text-decoration:none}</style></head>
-<body><div class="c"><h1>TradFi 봇 현황</h1><p>${msg}</p><a href="/">ox64 로 가기</a></div></body></html>`;
+<style>
+*{box-sizing:border-box}body{margin:0;min-height:100vh;min-height:100svh;display:grid;place-items:center;background:radial-gradient(ellipse at 50% -30%,#13363a,transparent 66%),#080e17;color:#f1f6fd;
+font-family:system-ui,'Apple SD Gothic Neo','Malgun Gothic',sans-serif;word-break:keep-all}
+main{width:min(420px,100% - 36px);background:#101b29;border:1px solid #27394c;border-radius:20px;overflow:hidden}
+header{display:flex;align-items:center;gap:10px;font-size:22px;font-weight:800;border-bottom:1px solid #27394c;padding:21px 26px}
+header svg{color:#59e3cb;width:28px;height:28px}header span{margin-left:auto;color:#a3b5ca;font-weight:500;font-size:13px}
+section{padding:30px 26px}h1{font-size:23px;margin:0;letter-spacing:-.04em}p{font-size:15px;line-height:1.65;color:#b0c0d4;margin:12px 0 26px;overflow-wrap:anywhere}
+a{display:flex;align-items:center;justify-content:center;padding:15px;border-radius:10px;background:#59e3cb;color:#071922;font-weight:700;text-decoration:none}a:hover{background:#98ffeb}
+</style></head>
+<body><main><header><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" aria-hidden="true"><path d="M3 16 10 9l4 4 7-8m-7 0h7v7M3 21h18"/></svg>TradFi<span>읽기 전용</span></header><section>
+<h1>${v.status === 401 ? '봇 현황을 보려면 로그인하세요' : '접근 권한이 필요합니다'}</h1>
+<p>${msg}</p><a href="/">${v.status === 401 ? 'ox64 로그인' : 'ox64로 돌아가기'}</a></section></main></body></html>`;
   return new Response(html, {
     status: v.status,
     headers: {

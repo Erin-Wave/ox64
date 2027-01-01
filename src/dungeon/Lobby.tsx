@@ -1,4 +1,6 @@
 import { useState } from 'react';
+import { Cover } from '@/arcade/Arcade';
+import { Castle, Clock3, Swords, Users } from 'lucide-react';
 import { useDungeonStore } from './useDungeonStore';
 import Rules from './Rules';
 import { DIFFICULTY_LABEL, HERO_COLORS, ICON_META, fmtClock } from './data';
@@ -31,20 +33,19 @@ function JoinScreen() {
   const [code, setCode] = useState('');
 
   return (
-    <div className="mx-auto flex w-full max-w-lg flex-col gap-4">
-      <div className="text-center">
-        <h1 className="text-2xl font-extrabold tracking-tight">5분 던전</h1>
-        <p className="mt-1 text-xs text-muted">친구들과 함께 5분 안에 던전을 클리어하는 실시간 협동 카드게임</p>
+    <div className="d-join">
+      <Cover game="dungeon" />
+      <div className="arc-section">
+        <h2>원정대 로비</h2>
+        <span><Clock3 size={16} />{stats.gamesPlayed}판 · 클리어 {stats.wins}회
+          {stats.bestClearMs != null && ` · 최단 기록 ${fmtClock(stats.bestClearMs)}`}
+        </span>
       </div>
-
       <ErrorBar />
-
-      <div className="grid gap-3 sm:grid-cols-2">
-        <div className="rounded-2xl border border-border bg-panel p-5">
-          <h2 className="text-sm font-bold">새로 시작하기</h2>
-          <p className="mb-3 mt-1 text-[11px] leading-relaxed text-muted">
-            방을 만들면 6자리 코드가 나옵니다. 그 코드를 친구에게 알려주면 같이 들어올 수 있어요(최대 4명, 혼자도 가능).
-          </p>
+      <div className="d-join-actions">
+        <section>
+          <h2><Castle />새 원정 시작</h2>
+          <p>혼자 출발하거나 방 코드로 친구를 초대하세요. 최대 4명이 함께할 수 있어요.</p>
           <button
             onClick={() => create()}
             disabled={busy}
@@ -52,16 +53,19 @@ function JoinScreen() {
           >
             방 만들기
           </button>
-        </div>
-
-        <div className="rounded-2xl border border-border bg-panel p-5">
-          <h2 className="text-sm font-bold">친구 방에 들어가기</h2>
-          <p className="mb-3 mt-1 text-[11px] leading-relaxed text-muted">친구에게 받은 방 코드를 입력하세요.</p>
+        </section>
+        <section>
+          <h2><Users />친구 방에 들어가기</h2>
+          <p>친구에게 받은 방 코드 6자리를 입력하세요.</p>
           <div className="flex gap-2">
             <input
+              aria-label="방 코드"
+              autoComplete="off"
+              autoCapitalize="characters"
+              spellCheck={false}
               value={code}
               onChange={(e) => setCode(e.target.value.toUpperCase())}
-              onKeyDown={(e) => e.key === 'Enter' && code.trim().length >= 4 && join(code.trim())}
+              onKeyDown={(e) => e.key === 'Enter' && !busy && code.trim().length >= 4 && join(code.trim())}
               maxLength={6}
               placeholder="예: A7K2QX"
               className="w-full rounded-lg bg-panel2 px-3.5 py-2.5 text-center text-sm uppercase tracking-[0.3em] text-text outline-none ring-1 ring-border focus:ring-accent"
@@ -74,15 +78,9 @@ function JoinScreen() {
               참가
             </button>
           </div>
-        </div>
+        </section>
       </div>
-
       <Rules defaultOpen />
-
-      <p className="text-center text-[11px] text-muted">
-        지금까지 {stats.gamesPlayed}판 · 클리어 {stats.wins}회
-        {stats.bestClearMs != null && ` · 최단 기록 ${fmtClock(stats.bestClearMs)}`}
-      </p>
     </div>
   );
 }
@@ -117,10 +115,10 @@ function PartyScreen() {
   };
 
   return (
-    <div className="mx-auto flex w-full max-w-3xl flex-col gap-4">
+    <div className="d-party">
       <ErrorBar />
 
-      <div className="flex items-center justify-between gap-3 rounded-2xl border border-border bg-panel px-5 py-4">
+      <div className="d-code flex items-center justify-between gap-3 rounded-2xl border border-border bg-panel px-5 py-4">
         <div>
           <p className="text-[11px] text-muted">이 코드를 친구에게 알려주세요</p>
           <div className="flex items-center gap-2">
@@ -141,7 +139,7 @@ function PartyScreen() {
 
       {/* ── 던전 선택(방장만) ── */}
       <div className="rounded-2xl border border-border bg-panel p-5">
-        <h2 className="text-sm font-bold">던전 고르기</h2>
+        <h2 className="text-sm font-bold"><Castle size={19} />던전 고르기</h2>
         <p className="mb-3 mt-1 text-[11px] text-muted">
           {isHost ? '방장이 고릅니다. 난이도가 높을수록 카드가 많고 요구치가 큽니다.' : '방장이 고르는 중입니다.'}
         </p>
@@ -151,6 +149,7 @@ function PartyScreen() {
             return (
               <button
                 key={d.id}
+                aria-pressed={active}
                 onClick={() => isHost && chooseDungeon(d.id)}
                 disabled={busy || !isHost}
                 className={
@@ -177,7 +176,7 @@ function PartyScreen() {
 
       {/* ── 영웅 선택 ── */}
       <div className="rounded-2xl border border-border bg-panel p-5">
-        <h2 className="text-sm font-bold">영웅 고르기</h2>
+        <h2 className="text-sm font-bold"><Swords size={19} />영웅 고르기</h2>
         <p className="mb-3 mt-1 text-[11px] text-muted">
           한 방에 같은 영웅은 한 명만 가능합니다. 파티 속성이 겹치지 않게 나눠 고르면 훨씬 수월합니다.
         </p>
@@ -189,6 +188,7 @@ function PartyScreen() {
             return (
               <button
                 key={h.id}
+                aria-pressed={mine}
                 onClick={() => !taken && chooseHero(h.id)}
                 disabled={busy || taken}
                 className={
@@ -250,9 +250,9 @@ function PartyScreen() {
         <button
           onClick={() => start()}
           disabled={busy || !allReady}
-          className="w-full rounded-lg bg-accent py-3.5 text-sm font-bold text-black transition hover:brightness-110 disabled:opacity-40"
+          className="d-start w-full rounded-lg bg-accent py-3.5 text-sm font-bold text-black transition hover:brightness-110 disabled:opacity-40"
         >
-          {allReady ? `«${dungeon?.name ?? '던전'}» 입장 — 누르면 5분 타이머 시작` : '모든 파티원이 영웅을 골라야 시작할 수 있어요'}
+          {allReady ? `${dungeon?.name ?? '던전'} 입장 · 5분 시작` : '파티원 모두 영웅을 골라 주세요'}
         </button>
       ) : (
         <p className="text-center text-xs text-muted">

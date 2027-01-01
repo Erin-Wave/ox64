@@ -1,5 +1,7 @@
 import { Component, useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
-import Logo from '@/components/Logo';
+import { Cover, GameBar } from '@/arcade/Arcade';
+import { ArrowLeft, Flag, Keyboard, Play, Smartphone, Trophy } from 'lucide-react';
+import './rts.css';
 import { Game } from './game';
 import { AI } from './ai';
 import { renderGame, renderMinimap, type Camera, type Ghost } from './render';
@@ -85,84 +87,48 @@ export default function ScApp() {
 }
 
 function Menu({ record, onStart }: { record: { win: number; lose: number }; onStart: () => void }) {
+  const [guide, setGuide] = useState<'touch' | 'keys' | 'tips'>(() =>
+    matchMedia('(pointer:coarse)').matches ? 'touch' : 'keys'
+  );
   return (
-    <div className="flex min-h-screen flex-col bg-bg text-text">
-      <header className="flex items-center justify-between border-b border-border bg-panel px-4 py-3">
-        <div className="flex items-center gap-2.5">
-          <Logo className="h-5 w-auto text-text" />
-          <span className="text-sm font-bold">미니 RTS</span>
-        </div>
-        <div className="flex items-center gap-3 text-xs">
-          <a href="/5m" className="text-muted underline decoration-dotted underline-offset-2 hover:text-text">
-            5분 던전
-          </a>
-          <a href="/b" className="text-muted underline decoration-dotted underline-offset-2 hover:text-text">
-            보석찾기
-          </a>
-          <a href="/" className="text-muted underline decoration-dotted underline-offset-2 hover:text-text">
-            트레이딩
-          </a>
-        </div>
-      </header>
-
-      <main className="mx-auto flex w-full max-w-2xl flex-1 flex-col gap-4 px-4 py-8">
-        <div className="text-center">
-          <h1 className="text-3xl font-extrabold tracking-tight">미니 RTS</h1>
-          <p className="mt-1.5 text-xs leading-relaxed text-muted">
-            자원을 캐고 기지를 올려 상대를 무너뜨리는 실시간 전략 게임. 컴퓨터와 1:1로 붙습니다.
-            <br />
-            전부 브라우저에서 돌아가고 로그인도 필요 없습니다.
-          </p>
-        </div>
-
-        <button
-          onClick={onStart}
-          className="w-full rounded-lg bg-accent py-3.5 text-sm font-bold text-black transition hover:brightness-110"
-        >
-          게임 시작
-        </button>
-        <p className="text-center text-[11px] text-muted">
-          전적 {record.win}승 {record.lose}패
-        </p>
-
-        <div className="rounded-2xl border border-border bg-panel p-5 text-xs leading-relaxed text-muted">
-          <h2 className="mb-2 text-sm font-bold text-text">조작</h2>
-          <ul className="flex flex-col gap-1">
-            <li>
-              <b className="text-text">좌클릭 / 드래그</b> — 선택 (Shift 로 추가, 같은 유닛 더블클릭이면 화면 안 전부)
-            </li>
-            <li>
-              <b className="text-text">우클릭</b> — 상황에 맞는 명령 (빈 땅=이동, 적=공격, 미네랄=채집, 건물 선택 중이면 랠리)
-            </li>
-            <li>
-              <b className="text-accent">폰·태블릿</b> — 우클릭이 없으니 <b className="text-text">내 유닛을 탭하면 선택</b>,{' '}
-              <b className="text-text">그 외를 탭하면 명령</b>입니다 (드래그는 범위 선택, 화면 이동은 미니맵)
-            </li>
-            <li>
-              <b className="text-text">A</b> 공격 이동 · <b className="text-text">S</b> 정지 · <b className="text-text">H</b> 사수 ·{' '}
-              <b className="text-text">B</b> 건설 메뉴 · <b className="text-text">Esc</b> 취소
-            </li>
-            <li>
-              <b className="text-text">방향키 / 화면 가장자리 / 미니맵</b> — 화면 이동 (알파벳은 전부 명령 단축키라 WASD 는 쓰지
-              않습니다)
-            </li>
-            <li>
-              <b className="text-text">Ctrl+1~9</b> 부대 지정 · <b className="text-text">1~9</b> 부대 선택
-            </li>
-          </ul>
-
-          <h2 className="mb-2 mt-4 text-sm font-bold text-text">이기는 법</h2>
-          <ol className="flex list-decimal flex-col gap-1 pl-4">
-            <li>커맨드 센터에서 일꾼을 계속 뽑아 미네랄에 붙입니다(일꾼이 곧 수입입니다).</li>
-            <li>인구가 막히기 전에 서플라이 디팟을 짓습니다.</li>
-            <li>배럭을 지어 마린을 모으고, 리파이너리로 가스를 캐 파이어뱃·시즈탱크로 넘어갑니다.</li>
-            <li>상대 기지의 건물을 전부 부수면 승리입니다.</li>
-          </ol>
-          <p className="mt-3 text-[11px] opacity-70">
-            ※ 블리자드의 원본 리소스는 전혀 쓰지 않았습니다. 그래픽은 전부 코드로 그렸고, 유닛 구성과 수치도 이 프로젝트에서
-            새로 잡은 오리지널입니다.
-          </p>
-        </div>
+    <div className="arcade rts-menu" data-game="rts">
+      <GameBar game="rts" />
+      <main>
+        <Cover game="rts">
+          <button className="arc-cta" onClick={onStart}><Play size={19} fill="currentColor" />게임 시작</button>
+          <div className="rts-record"><Trophy size={17} />내 전적 <strong>{record.win}승</strong><i />{record.lose}패</div>
+        </Cover>
+        <section className="rts-help">
+          <div className="rts-guides" aria-label="플레이 가이드">
+            {([
+              ['touch', Smartphone, '터치 조작'],
+              ['keys', Keyboard, 'PC 조작'],
+              ['tips', Flag, '승리 전략'],
+            ] as const).map(([id, Icon, label]) => (
+              <button key={id} type="button" aria-pressed={guide === id} onClick={() => setGuide(id)}>
+                <Icon size={18} />{label}
+              </button>
+            ))}
+          </div>
+          <dl>
+            {(guide === 'touch' ? [
+              ['유닛 선택', '내 유닛을 탭하거나 여러 유닛을 드래그해 한꺼번에 선택하세요.'],
+              ['명령 내리기', '땅을 탭하면 이동하고, 적을 탭하면 공격합니다. 일꾼에게는 미네랄을 지정해 주세요.'],
+              ['기지 건설', '일꾼을 선택하고 하단의 건설을 누른 뒤 건물과 위치를 차례로 고르세요.'],
+              ['화면 이동', '왼쪽 아래 미니맵을 탭하거나 드래그하면 해당 지역이 보입니다.'],
+            ] : guide === 'keys' ? [
+              ['선택과 명령', '좌클릭이나 드래그로 선택하고 우클릭으로 이동·공격·채집합니다. Shift로 추가 선택, 더블 클릭으로 같은 유닛을 선택합니다.'],
+              ['단축키', 'A 공격 이동 · S 정지 · H 사수 · B 건설 · Esc 취소'],
+              ['화면 이동', '방향키나 미니맵을 사용하거나 마우스를 화면 가장자리로 옮기세요.'],
+              ['부대 지정', 'Ctrl + 숫자 1~9로 부대를 지정하고 해당 숫자를 눌러 다시 선택하세요.'],
+            ] : [
+              ['미네랄 확보', '커맨드 센터에서 일꾼을 계속 생산해 미네랄을 채집하세요.'],
+              ['인구 확보', '인구 제한에 도달하기 전에 서플라이 디팟을 지으세요.'],
+              ['병력 생산', '배럭에서 마린을 모으고 리파이너리로 가스를 캐서 파이어뱃과 시즈탱크를 준비하세요.'],
+              ['기지 파괴', '적의 건물을 모두 파괴하면 승리합니다.'],
+            ]).map(([name, desc]) => <div key={name}><dt>{name}</dt><dd>{desc}</dd></div>)}
+          </dl>
+        </section>
       </main>
     </div>
   );
@@ -210,10 +176,7 @@ function Match({ onExit, onRestart }: { onExit: (r: 'won' | 'lost' | null) => vo
   buildMenuRef.current = buildMenu;
 
   if (!gameRef.current) {
-    const g = new Game();
-    gameRef.current = g;
-    const b = g.map.bases[PLAYER];
-    camRef.current = { x: (b.bx + 2) * TILE - 500, y: (b.by + 1) * TILE - 300 };
+    gameRef.current = new Game();
   }
 
   const notify = useCallback((text: string) => {
@@ -246,6 +209,8 @@ function Match({ onExit, onRestart }: { onExit: (r: 'won' | 'lost' | null) => vo
     let prev = performance.now();
     let hudAcc = 0;
     let mapAcc = 0;
+    let viewW = 0;
+    let viewH = 0;
 
     // ⚠ 게임 루프는 React 렌더 밖(rAF)이라 **에러 바운더리가 못 잡는다** — 여기서 예외가 나면
     // 화면만 멈추고 원인은 아무 데도 안 남는다. 직접 감싸서 무엇이 터졌는지 화면에 띄운다.
@@ -283,6 +248,16 @@ function Match({ onExit, onRestart }: { onExit: (r: 'won' | 'lost' | null) => vo
         canvas.height = wantH;
       }
       if (cw === 0 || ch === 0) return; // 레이아웃 전(폭 0)엔 그리지 않는다
+      // 기기의 실제 화면 크기로 기지를 가운데 놓고, 회전할 때 보고 있던 위치를 유지한다.
+      if (viewW !== cw || viewH !== ch) {
+        const base = g.map.bases[PLAYER];
+        centerOn(
+          viewW ? camRef.current.x + viewW / 2 : (base.bx + 2) * TILE,
+          viewH ? camRef.current.y + viewH / 2 : (base.by + 1) * TILE,
+        );
+        viewW = cw;
+        viewH = ch;
+      }
       const ctx = canvas.getContext('2d');
       if (!ctx) return;
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -670,7 +645,7 @@ function Match({ onExit, onRestart }: { onExit: (r: 'won' | 'lost' | null) => vo
     // 지원 안 하는 브라우저는 인라인 값이 무시되고 h-screen(100vh)으로 폴백된다.
     <div
       ref={wrapRef}
-      className="flex h-screen select-none flex-col overflow-hidden bg-bg text-text"
+      data-game="rts" className="arcade rts-match flex h-screen select-none flex-col overflow-hidden bg-bg text-text"
       style={{ height: '100dvh', overscrollBehavior: 'none' }}
     >
       <div className="relative min-h-0 flex-1">
@@ -688,6 +663,9 @@ function Match({ onExit, onRestart }: { onExit: (r: 'won' | 'lost' | null) => vo
           }}
           onContextMenu={(e) => e.preventDefault()}
         />
+        {!over && <button type="button" className="rts-back" aria-label="메뉴로 돌아가기" onClick={() => {
+          if (window.confirm('진행 중인 전투를 끝내고 메뉴로 돌아갈까요?')) onExit(null);
+        }}><ArrowLeft size={20} /></button>}
         <Hud
           minerals={hud.minerals}
           gas={hud.gas}

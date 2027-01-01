@@ -6,7 +6,9 @@
   'use strict';
   const $ = id => document.getElementById(id);
   const KST = 9 * 3600;
-  const COL = { up: '#26A69A', down: '#EF5350', brand: '#2DD4BF', exp: '#F59E0B', prin: '#9AA7B4', card: '#151B23', sub: '#9AA7B4', line: '#263040' };
+  const style = getComputedStyle(document.documentElement);
+  const ink = key => style.getPropertyValue('--' + key).trim();
+  const COL = { up: ink('up'), down: ink('down'), brand: ink('brand'), exp: ink('warn'), prin: ink('sub'), card: ink('card'), sub: ink('sub'), line: ink('line') };
   const FONT = "'Proxima Nova', 'Apple SD Gothic Neo', 'Malgun Gothic', 'Noto Sans KR', sans-serif";
   const pad = n => String(n).padStart(2, '0');
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -101,6 +103,7 @@
 
     // 점검 · 경고(접힘)
     const now = s.server_time || Date.now();
+    $('updated').textContent = tClock(now) + ' KST 업데이트';
     const w = (s.warns || []).slice().reverse();
     const w24 = w.filter(x => now - x.t < 86400e3).length;
     $('sumWarn').textContent = w24 ? `경고 ${w24}` : '';
@@ -129,7 +132,7 @@
     else {
       const sum = rows.reduce((q, r) => q + (fin(r.u) ? r.u : 0), 0);
       $('posList').innerHTML = (rows.length > 1 ? `<div class="prow tot"><span class="n">${rows.length}개</span><span class="usd push ${cls(sum)}">${sUsd(sum)}</span></div>` : '') +
-        rows.map(r => `<div class="prow"><span class="sym ${r.lg ? 'l' : 's'}">${esc(r.sym)}</span><span class="bp ${cls(r.bp, 0.05)}">${sBp(r.bp)}bp</span>` +
+        rows.map(r => `<div class="prow"><span class="sym ${r.lg ? 'l' : 's'}">${esc(r.sym)} <small>${r.lg ? '롱' : '숏'}</small></span><span class="bp ${cls(r.bp, 0.05)}">${sBp(r.bp)}bp</span>` +
                       `<span class="usd ${cls(r.u)}">${sUsd(r.u)}</span></div>`).join('');
     }
 
@@ -179,7 +182,7 @@
     const list = trades.slice(0, trShow);
     $('trList').innerHTML = list.length ? list.map(x => {
       const lg = x.side > 0;
-      return `<div class="tr"><div class="l1"><span class="sym ${lg ? 'l' : 's'}">${esc(String(x.sym).replace(/USDT$/, ''))}</span>` +
+      return `<div class="tr"><div class="l1"><span class="sym ${lg ? 'l' : 's'}">${esc(String(x.sym).replace(/USDT$/, ''))} <small>${lg ? '롱' : '숏'}</small></span>` +
         `<span class="kd">${esc(KIND[x.kind] || x.kind || '')}</span><span class="net ${cls(x.net)}">${sUsd(x.net)}</span></div>` +
         `<div class="l2"><span>${tShort(x.tx)}</span><span>${dur(x.hold_s)}</span><span class="px">${px(x.ent)} → ${px(x.px)}</span>` +
         `<span class="bp ${cls(x.net_bp, 0.05)}">${sBp(x.net_bp)}bp</span></div></div>`;
@@ -422,10 +425,14 @@
   }
   chart.subscribeCrosshairMove(legend);
   $('chart').addEventListener('dblclick', defView);
+  for (const b of $('tfSeg').children) b.setAttribute('aria-pressed', String(b.dataset.tf === tf));
   for (const b of $('tfSeg').querySelectorAll('button')) b.addEventListener('click', () => {
     if (tf === b.dataset.tf) return;
     tf = b.dataset.tf;
-    for (const x of $('tfSeg').children) x.classList.toggle('on', x === b);
+    for (const x of $('tfSeg').children) {
+      x.classList.toggle('on', x === b);
+      x.setAttribute('aria-pressed', String(x === b));
+    }
     bars = []; more = false;
     if (series) series.setData([]);
     if (pS) { pS.setData([]); eS.setData([]); }

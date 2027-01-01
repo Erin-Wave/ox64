@@ -1,3 +1,4 @@
+import Chest from './Chest';
 import { useState } from 'react';
 import { useCrateStore, oddsLabel } from './useCrateStore';
 import { JACKPOT_STYLE, fmtG, fmtP } from './data';
@@ -16,20 +17,20 @@ export default function Shop() {
   const [odds, setOdds] = useState<number | null>(null);
 
   return (
-    <section className="rounded-2xl border border-border bg-panel p-4">
+    <section id="shop" className="rounded-2xl border border-border bg-panel p-4">
       <div className="mb-3 flex items-baseline justify-between">
         <h2 className="text-sm font-bold">상점</h2>
-        <span className="text-[11px] text-muted">한 상자에서 여러 보상이 동시에 나옵니다(각 항목 독립 추첨)</span>
+        <span className="text-[11px] text-muted">한 상자에서 여러 보상이 나올 수 있어요.</span>
       </div>
 
-      <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-5">
+      <div className="crate-shop">
         {shop.map((c) => {
           const affordable = Math.floor(coins / c.price);
           const bulk = Math.min(10, affordable);
           return (
             <div key={c.level} className="flex flex-col rounded-xl border border-border bg-panel2 p-3">
               <div className="mb-1 flex items-center gap-2">
-                <span className="text-2xl leading-none">{c.emoji}</span>
+                <Chest level={c.level} />
                 <div className="min-w-0">
                   <div className="truncate text-xs font-bold">{c.name}</div>
                   <div className="flex items-baseline gap-1 text-[11px] font-bold text-accent">
@@ -64,6 +65,7 @@ export default function Shop() {
                 )}
               </div>
               <button
+                aria-expanded={odds === c.level}
                 onClick={() => setOdds(odds === c.level ? null : c.level)}
                 className="mt-1.5 text-[11px] text-muted underline decoration-dotted underline-offset-2 hover:text-text"
               >

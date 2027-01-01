@@ -24,8 +24,9 @@ export function IconLegend({ compact }: { compact?: boolean }) {
 export default function Rules({ defaultOpen = false }: { defaultOpen?: boolean }) {
   const [open, setOpen] = useState(defaultOpen);
   return (
-    <div className="rounded-2xl border border-border bg-panel">
+    <div className="d-rules rounded-2xl border border-border bg-panel">
       <button
+        aria-expanded={open}
         onClick={() => setOpen((v) => !v)}
         className="flex w-full items-center justify-between px-5 py-3.5 text-left text-sm font-bold hover:brightness-110"
       >

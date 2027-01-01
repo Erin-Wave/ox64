@@ -93,23 +93,23 @@ export default function Hud(p: HudProps) {
   return (
     <>
       {/* 상단 자원 표시 */}
-      <div className="pointer-events-none absolute right-3 top-3 flex items-center gap-3 rounded-lg bg-black/60 px-3 py-1.5 font-mono text-sm tabular-nums text-white shadow-lg">
+      <div className="rts-stock pointer-events-none absolute right-3 top-3 flex items-center gap-3 rounded-lg bg-black/60 px-3 py-1.5 font-mono text-sm tabular-nums text-white shadow-lg">
         <span className="text-[#4fd8f5]">◆ {p.minerals}</span>
         <span className="text-[#3fce7a]">▲ {p.gas}</span>
         <span className={supplyBlocked ? 'text-[#ff7676]' : 'text-white'}>
           ⛨ {p.supplyUsed}/{p.supplyMax}
         </span>
-        <span className="text-white/50">{fmtTime(p.elapsed)}</span>
+        <span className="text-white/80">{fmtTime(p.elapsed)}</span>
       </div>
 
       {p.placing && (
-        <div className="pointer-events-none absolute left-1/2 top-3 -translate-x-1/2 rounded-full bg-black/70 px-4 py-1.5 text-xs font-bold text-white">
-          {nameOf(p.placing)} 지을 곳을 클릭하세요 · 우클릭/Esc 로 취소
+        <div className="rts-intent pointer-events-none absolute left-1/2 top-3 -translate-x-1/2 rounded-full bg-black/70 px-4 py-1.5 text-xs font-bold text-white">
+          {nameOf(p.placing)} 지을 곳을 선택하세요
         </div>
       )}
       {p.attackMode && (
-        <div className="pointer-events-none absolute left-1/2 top-3 -translate-x-1/2 rounded-full bg-[#e6503f]/80 px-4 py-1.5 text-xs font-bold text-white">
-          공격 이동 — 목표 지점을 클릭하세요
+        <div className="rts-intent absolute left-1/2 top-3 -translate-x-1/2 rounded-full bg-[#902f2a]/95 px-4 py-1.5 text-xs font-bold text-white">
+          공격할 지점을 선택하세요 <button className="p-2 underline" onClick={() => p.onCommand('cancel')}>취소</button>
         </div>
       )}
       {p.notice && (
@@ -120,7 +120,7 @@ export default function Hud(p: HudProps) {
 
       {/* 하단 콘솔: 미니맵 / 선택 정보 / 커맨드 카드.
           좁은 화면에선 미니맵을 줄이고 선택 정보를 숨겨 커맨드 카드가 밀려나지 않게 한다. */}
-      <div className="flex shrink-0 items-stretch gap-1.5 border-t border-border bg-panel p-1.5 sm:gap-2 sm:p-2">
+      <div className="rts-deck flex shrink-0 items-stretch gap-1.5 border-t border-border bg-panel p-1.5 sm:gap-2 sm:p-2">
         <canvas
           ref={p.minimapRef}
           width={p.minimapSize}
@@ -192,7 +192,8 @@ export default function Hud(p: HudProps) {
           )}
         </div>
 
-        <div className="flex min-w-0 flex-1 flex-wrap content-start gap-1 overflow-y-auto sm:gap-1.5 md:flex-none md:overflow-visible" style={{ maxWidth: '100%' }}>
+        <div className="rts-commands flex min-w-0 flex-1 flex-wrap content-start gap-1 overflow-y-auto sm:gap-1.5 md:flex-none md:overflow-visible" style={{ maxWidth: '100%' }}>
+          {!p.buildMenu && !sel.ownUnits && !produces.length && <p className="rts-tip">{sel.ids.length ? sel.groups.map((g) => nameOf(g.type)).join(', ') : '유닛이나 건물을 선택하세요.'}</p>}
           {p.buildMenu
             ? BUILD_ORDER.map((t) => {
                 const b = BUILDINGS[t];

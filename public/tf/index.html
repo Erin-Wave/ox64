@@ -5,9 +5,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="dark">
-<meta name="theme-color" content="#0B0F14">
+<meta name="theme-color" content="#080e17">
 <meta name="robots" content="noindex, nofollow">
-<title>TradFi</title>
+<title>TradFi · 봇 현황</title>
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icons/tf-180.png">
@@ -17,20 +17,26 @@
 </head>
 <body>
 <header class="top">
+  <div class="toolbar">
+  <div class="brand"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" aria-hidden="true"><path d="M3 16 10 9l4 4 7-8m-7 0h7v7M3 21h18"/></svg>TradFi</div>
   <nav class="tabs" role="tablist" aria-label="화면">
-    <a role="tab" href="#overview" data-tab="overview">개요</a>
-    <a role="tab" href="#assets" data-tab="assets">자산</a>
-    <a role="tab" href="#positions" data-tab="positions">포지션<span class="badge" id="posBadge" hidden></span></a>
-    <a role="tab" href="#history" data-tab="history">포지션 이력</a>
-    <a role="tab" href="#records" data-tab="records">기록</a>
+    <a role="tab" href="#overview" data-tab="overview" aria-controls="p-overview"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" aria-hidden="true"><path d="M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z"/></svg>개요</a>
+    <a role="tab" href="#assets" data-tab="assets" aria-controls="p-assets"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" aria-hidden="true"><path d="M3 3v18h18M7 15l5-6 4 3 5-7"/></svg>자산</a>
+    <a role="tab" href="#positions" data-tab="positions" aria-controls="p-positions"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" aria-hidden="true"><path d="M3 7h18v13H3zM8 7V4h8v3M3 12h7m4 0h7m-11-1h4v3h-4z"/></svg>포지션<span class="badge" id="posBadge" hidden></span></a>
+    <a role="tab" href="#history" data-tab="history" aria-controls="p-history"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" aria-hidden="true"><path d="M3 11a9 9 0 1 1 2 7M3 5v6h6m3-4v5l4 2"/></svg>포지션 이력</a>
+    <a role="tab" href="#records" data-tab="records" aria-controls="p-records"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" aria-hidden="true"><path d="M4 5h16v16H4zM8 3v4m8-4v4M4 10h16M8 14h2m4 0h2m-8 3h2"/></svg>기록</a>
   </nav>
+  <div class="read-only"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" aria-hidden="true"><path d="M6 10h12v11H6zM8 10V7a4 4 0 1 1 8 0v3m-4 4v3"/></svg>읽기 전용</div>
+  </div>
   <div id="alert" class="alert" role="status" hidden></div>
 </header>
 
 <main>
   <!-- 개요 -->
   <section class="pane" id="p-overview" role="tabpanel" aria-label="개요">
+    <div class="head"><h1>봇 현황</h1><span class="updated" id="updated"></span></div>
     <div class="card hero">
+      <div class="caption">총자산</div>
       <div class="hero-v"><span id="eq">-</span><span class="unit">USDT</span></div>
       <div class="kpis">
         <div class="kpi"><div class="k">수익금</div><div class="v" id="kPnl">-</div></div>
@@ -39,7 +45,8 @@
         <div class="kpi"><div class="k">고점 대비</div><div class="v" id="kDd">-</div><div class="s" id="kDdS"></div></div>
       </div>
     </div>
-    <div class="card">
+    <div class="card metrics">
+      <h2>거래 통계</h2>
       <div class="stats">
         <div class="stat"><div class="k">거래</div><div class="v" id="sN">-</div></div>
         <div class="stat"><div class="k">승률</div><div class="v" id="sWin">-</div></div>
@@ -50,7 +57,7 @@
       </div>
     </div>
     <details class="card fold" id="fold">
-      <summary><span class="dot" id="sumDot"></span><span id="sumTxt">-</span><span class="wcnt" id="sumWarn"></span><span class="chev" aria-hidden="true"></span></summary>
+      <summary><span class="dot" id="sumDot"></span><span>시스템 상태</span><span id="sumTxt">-</span><span class="wcnt" id="sumWarn"></span><span class="chev" aria-hidden="true"></span></summary>
       <div class="fold-b">
         <div class="checks" id="checks"></div>
         <ul class="warns" id="warns"></ul>
@@ -60,9 +67,10 @@
 
   <!-- 자산 -->
   <section class="pane" id="p-assets" role="tabpanel" aria-label="자산" hidden>
+    <h1>자산 추이</h1>
     <div class="card chart-card">
       <div class="seg" id="tfSeg" role="group" aria-label="봉 간격">
-        <button data-tf="line">선</button><button data-tf="300">5분</button><button data-tf="3600" class="on">1시간</button><button data-tf="14400">4시간</button><button data-tf="86400">1일</button><button data-tf="W">1주</button><button data-tf="M">1월</button>
+        <button data-tf="line">선</button><button data-tf="300">5분</button><button data-tf="3600" class="on">1시간</button><button data-tf="14400">4시간</button><button data-tf="86400">1일</button><button data-tf="W">1주</button><button data-tf="M">1개월</button>
       </div>
       <div class="chart-wrap"><div id="chart"></div><div id="lg" class="lg"></div><div id="chEmpty" class="empty">불러오는 중…</div></div>
     </div>
@@ -70,17 +78,20 @@
 
   <!-- 포지션 -->
   <section class="pane" id="p-positions" role="tabpanel" aria-label="포지션" hidden>
+    <h1>보유 포지션</h1>
     <div class="card list" id="posList"><div class="none">포지션 없음</div></div>
   </section>
 
   <!-- 포지션 이력 -->
   <section class="pane" id="p-history" role="tabpanel" aria-label="포지션 이력" hidden>
+    <h1>포지션 이력</h1>
     <div class="card list" id="trList"><div class="none">불러오는 중…</div></div>
     <button class="more" id="trMore" hidden>더 보기</button>
   </section>
 
   <!-- 기록 -->
   <section class="pane" id="p-records" role="tabpanel" aria-label="기록" hidden>
+    <h1>월별 기록</h1>
     <div class="card cal-card">
       <div class="cal-h">
         <button class="nav" id="calPrev" aria-label="지난달">‹</button>

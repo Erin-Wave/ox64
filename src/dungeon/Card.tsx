@@ -21,13 +21,16 @@ export default function Card({ card, onClick, selected, dim, size = 'md' }: Prop
   return (
     <button
       type="button"
+      aria-label={card.special ? '고유 특수카드' : `${meta.label} ${card.value}`}
+      aria-pressed={clickable ? !!selected : undefined}
+      data-size={size}
       onClick={onClick}
       disabled={!clickable}
       title={card.special ? '고유 특수카드 — 아래 특수 버튼으로만 사용합니다' : `${meta.label} ${card.value}`}
       className={
         'relative flex flex-shrink-0 flex-col items-center justify-center gap-0.5 rounded-lg font-bold ring-1 ring-inset transition ' +
         (sm ? 'h-11 w-8 text-[9px] ' : 'h-[4.5rem] w-[3.25rem] text-[10px] sm:h-20 sm:w-14 sm:text-[11px] ') +
-        (dim ? 'opacity-30 ' : '') +
+        (dim ? 'opacity-50 ' : '') +
         (selected ? 'ring-2 ring-accent brightness-125 ' : 'ring-border ') +
         (clickable ? 'cursor-pointer hover:-translate-y-0.5 hover:brightness-110 active:scale-95' : 'cursor-default')
       }

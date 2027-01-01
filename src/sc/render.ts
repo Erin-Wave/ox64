@@ -24,10 +24,30 @@ export interface RenderOpts {
   ghost: Ghost | null;
 }
 
-const GROUND = '#2a2f26';
-const GROUND2 = '#333a2e';
-const ROCK = '#4c4a44';
-const ROCK_TOP = '#5d5a52';
+// 보이지 않는 지역의 격자는 지형 데이터와 무관하며 한 번만 그려 재사용한다.
+let fogPattern: CanvasPattern | null = null;
+function uncharted(ctx: CanvasRenderingContext2D) {
+  if (fogPattern) return fogPattern;
+  const tile = document.createElement('canvas');
+  tile.width = tile.height = TILE * 3;
+  const brush = tile.getContext('2d');
+  if (!brush) return '#090f18';
+  brush.fillStyle = '#090f18';
+  brush.fillRect(0, 0, tile.width, tile.height);
+  brush.fillStyle = '#101a27';
+  brush.fillRect(0, 0, tile.width, 1);
+  brush.fillRect(0, 0, 1, tile.height);
+  brush.fillStyle = '#273443';
+  brush.fillRect(0, 0, 3, 1);
+  brush.fillRect(0, 0, 1, 3);
+  fogPattern = ctx.createPattern(tile, 'repeat');
+  return fogPattern ?? '#090f18';
+}
+
+const GROUND = '#21323d';
+const GROUND2 = '#243843';
+const ROCK = '#475366';
+const ROCK_TOP = '#68798b';
 const MINERAL = '#4fd8f5';
 const GAS = '#3fce7a';
 
@@ -59,7 +79,10 @@ export function renderGame(ctx: CanvasRenderingContext2D, g: Game, o: RenderOpts
       ctx.fillStyle = ROCK;
       ctx.fillRect(x, y, TILE, TILE);
       ctx.fillStyle = ROCK_TOP;
-      ctx.fillRect(x, y, TILE, 4);
+      ctx.fillRect(x + 1, y, TILE - 2, 3);
+      ctx.fillStyle = '#313e4b';
+      ctx.fillRect(x, y + TILE - 4, TILE, 4);
+      ctx.fillRect(x, y + 3, 2, TILE - 7);
     }
   }
 
@@ -126,12 +149,12 @@ function drawResource(ctx: CanvasRenderingContext2D, e: Entity, cam: Camera) {
   const x = e.x - cam.x;
   const y = e.y - cam.y;
   if (e.type === 'mineral') {
-    ctx.fillStyle = MINERAL;
     for (const [dx, dy, r] of [
       [-5, 2, 6],
       [4, 3, 5],
       [0, -4, 7],
     ]) {
+      ctx.fillStyle = MINERAL;
       ctx.beginPath();
       ctx.moveTo(x + dx, y + dy - r);
       ctx.lineTo(x + dx + r * 0.6, y + dy);
@@ -139,6 +162,14 @@ function drawResource(ctx: CanvasRenderingContext2D, e: Entity, cam: Camera) {
       ctx.lineTo(x + dx - r * 0.6, y + dy);
       ctx.closePath();
       ctx.fill();
+      ctx.fillStyle = '#1b8cc4';
+      ctx.beginPath();
+      ctx.moveTo(x + dx, y + dy - r);
+      ctx.lineTo(x + dx + r * .6, y + dy);
+      ctx.lineTo(x + dx, y + dy + r);
+      ctx.fill();
+      ctx.fillStyle = '#dbfbff';
+      ctx.fillRect(x + dx - 1, y + dy - r + 2, 1.5, 3);
     }
   } else {
     ctx.fillStyle = '#1e3a2a';
@@ -163,16 +194,75 @@ function drawBuilding(ctx: CanvasRenderingContext2D, g: Game, e: Entity, cam: Ca
   const y = e.y - h / 2 - cam.y;
   const building = e.progress < 1;
 
-  ctx.globalAlpha = building ? 0.55 : 1;
-  ctx.fillStyle = TEAM_DARK[e.owner] ?? '#444';
-  ctx.fillRect(x, y, w, h);
-  ctx.fillStyle = TEAM_COLOR[e.owner] ?? '#888';
-  ctx.fillRect(x + 3, y + 3, w - 6, h - 6);
-  ctx.fillStyle = 'rgba(0,0,0,0.45)';
-  ctx.fillRect(x + 3, y + 3, w - 6, 5);
-  ctx.globalAlpha = 1;
+  const shell = TEAM_DARK[e.owner] ?? '#3b4f62';
+  const color = TEAM_COLOR[e.owner] ?? '#9ac0dc';
+  const cx = x + w / 2, cy = y + h / 2;
+  const steel = '#50677b', light = '#98b2c5', ink = '#101d2b';
 
-  ctx.fillStyle = '#0b1016';
+  // 기지 외곽은 배치 칸 크기를 그대로 보여 주고, 내부를 건물별로 구분한다.
+  ctx.globalAlpha = building ? 0.55 : 1;
+  ctx.fillStyle = '#0713219c';
+  ctx.fillRect(x + 3, y + 6, w - 2, h - 2);
+  ctx.fillStyle = ink;
+  ctx.fillRect(x, y + 5, w, h - 10);
+  ctx.fillRect(x + 5, y, w - 10, h);
+  ctx.fillStyle = shell;
+  ctx.fillRect(x + 5, y + 3, w - 10, h - 7);
+  ctx.fillStyle = steel;
+  ctx.fillRect(x + 8, y + 6, w - 16, h - 15);
+  ctx.fillStyle = light;
+  ctx.fillRect(x + 9, y + 6, w - 18, 2);
+
+  for (const edge of [x + 2, x + w - 13]) {
+    for (const row of [y + 5, y + h - 20]) {
+      ctx.fillStyle = ink;
+      ctx.fillRect(edge, row, 11, 15);
+      ctx.fillStyle = color;
+      ctx.fillRect(edge + 1, row + 1, 9, 10);
+      ctx.fillStyle = '#def6ff';
+      ctx.fillRect(edge + 1, row + 1, 9, 2);
+    }
+  }
+  if (e.type === 'cc' || e.type === 'refinery') {
+    const r = Math.floor(h * .37);
+    for (const [radius, paint] of [[r, ink], [r-3, color], [r-6, shell], [r-8, ink]] as const) {
+      ctx.fillStyle = paint;
+      ctx.beginPath();
+      ctx.arc(cx, cy-1, radius, 0, 2 * Math.PI);
+      ctx.fill();
+    }
+    ctx.fillStyle = ink;
+    ctx.fillRect(cx-12, y+h-11, 24, 10);
+    ctx.fillStyle = e.type === 'cc' ? '#a4f4ff' : GAS;
+    for (let i = -8; i <= 8; i += 4) ctx.fillRect(cx+i-1, y+h-10, 2, 5);
+    if (e.type === 'cc') {
+      ctx.fillStyle = ink;
+      ctx.fillRect(x + 17, y + 3, 4, 19);
+      ctx.fillStyle = '#ffba69';
+      ctx.fillRect(x + 17, y + 3, 4, 4);
+      ctx.fillStyle = shell;
+      ctx.fillRect(x + 15, cy-8, 5, 20);
+      ctx.fillRect(x + w-20, cy-8, 5, 20);
+    }
+  } else {
+    ctx.fillStyle = ink;
+    ctx.fillRect(cx-11, cy-12, 22, 24);
+    ctx.fillStyle = color;
+    ctx.fillRect(cx-10, cy-11, 20, 3);
+    if (e.type !== 'depot') {
+      ctx.fillStyle = shell;
+      for (let i = 0; i < 4; i++) {
+        ctx.fillRect(x+15, cy-10+i*6, 7, 4);
+        ctx.fillRect(x+w-22, cy-10+i*6, 7, 4);
+      }
+    }
+    if (e.type === 'factory') {
+      ctx.fillStyle = '#fdc559';
+      for (let i = 0; i < 5; i++) ctx.fillRect(cx-13+i*6, y+h-9, 3, 4);
+    }
+  }
+  ctx.globalAlpha = 1;
+  ctx.fillStyle = '#ecf8ff';
   ctx.font = 'bold 13px sans-serif';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
@@ -222,7 +312,17 @@ function drawUnit(ctx: CanvasRenderingContext2D, g: Game, e: Entity, cam: Camera
   ctx.fillStyle = col;
   switch (e.type) {
     case 'scv': {
-      ctx.fillRect(x - r * 0.8, y - r * 0.8, r * 1.6, r * 1.6);
+      ctx.fillStyle = '#0a1524';
+      ctx.fillRect(x - 8, y - 5, 16, 12);
+      ctx.fillRect(x - 5, y - 8, 10, 14);
+      ctx.fillStyle = col;
+      ctx.fillRect(x - 4, y - 6, 8, 11);
+      ctx.fillRect(x - 7, y - 3, 2, 7);
+      ctx.fillRect(x + 5, y - 3, 2, 7);
+      ctx.fillStyle = '#d4faff';
+      ctx.fillRect(x - 3, y - 3, 6, 2);
+      ctx.fillStyle = dark;
+      ctx.fillRect(x - 3, y + 2, 6, 3);
       ctx.fillStyle = e.carryType === 'gas' ? GAS : e.carryType === 'mineral' ? MINERAL : dark;
       ctx.fillRect(x - 3, y - r - 3, 6, 5); // 들고 있는 자원 표시
       break;
@@ -286,6 +386,9 @@ function drawFog(
   t1x: number,
   t1y: number,
 ) {
+  const dark = uncharted(ctx);
+  ctx.save();
+  ctx.translate(-cam.x, -cam.y);
   for (let ty = t0y; ty <= t1y; ty++) {
     let runStart = -1;
     let runState = -1;
@@ -294,16 +397,17 @@ function drawFog(
       const state = tx > t1x ? -1 : g.map.visible[i] ? 0 : g.map.explored[i] ? 1 : 2;
       if (state !== runState) {
         if (runState > 0 && runStart >= 0) {
-          ctx.fillStyle = runState === 2 ? '#0a0d0b' : 'rgba(6,10,8,0.55)';
-          ctx.fillRect(runStart * TILE - cam.x, ty * TILE - cam.y, (tx - runStart) * TILE, TILE);
+          ctx.fillStyle = runState === 2 ? dark : 'rgba(6,12,21,0.58)';
+          ctx.fillRect(runStart * TILE, ty * TILE, (tx - runStart) * TILE, TILE);
         }
         runStart = tx;
         runState = state;
       }
     }
   }
+  ctx.restore();
   // 맵 바깥은 그냥 검게
-  ctx.fillStyle = '#0a0d0b';
+  ctx.fillStyle = '#070d15';
   if (cam.x < 0) ctx.fillRect(0, 0, -cam.x, vh);
   if (cam.y < 0) ctx.fillRect(0, 0, vw, -cam.y);
   if (cam.x + vw > WORLD_W) ctx.fillRect(WORLD_W - cam.x, 0, cam.x + vw - WORLD_W, vh);
@@ -313,7 +417,7 @@ function drawFog(
 /** 미니맵 — 탐색한 지형 + 유닛 점 + 현재 보고 있는 영역 사각형 */
 export function renderMinimap(ctx: CanvasRenderingContext2D, g: Game, cam: Camera, vw: number, vh: number, size: number) {
   const s = size / MAP_W;
-  ctx.fillStyle = '#0a0d0b';
+  ctx.fillStyle = '#070d15';
   ctx.fillRect(0, 0, size, size);
   for (let ty = 0; ty < MAP_H; ty++) {
     for (let tx = 0; tx < MAP_W; tx++) {

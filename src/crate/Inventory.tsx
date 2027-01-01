@@ -157,7 +157,7 @@ export default function Inventory() {
   };
 
   return (
-    <section className="rounded-2xl border border-border bg-panel p-4">
+    <section id="inventory" className="rounded-2xl border border-border bg-panel p-4">
       <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-baseline gap-2">
           <h2 className="text-sm font-bold">인벤토리</h2>
@@ -165,7 +165,7 @@ export default function Inventory() {
             같은 재료를 끌어다 놓으면 합쳐집니다 (가치 ×{mergeMult})
           </span>
         </div>
-        <div className="flex items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-1.5">
           {shardPairs > 0 && shardCat && (
             <button
               onClick={() => merge('shard', shardCat.maxLevel, shardPairs)}

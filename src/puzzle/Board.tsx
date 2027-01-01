@@ -31,7 +31,7 @@ export default function Board({ game, onOpen, disabled }: Props) {
 
   return (
     <div
-      className="mx-auto grid w-full max-w-[min(90vw,32rem)] gap-1"
+      className="puzzle-board"
       style={{ gridTemplateColumns: `repeat(${game.size}, minmax(0, 1fr))` }}
     >
       {cellsArr.map(({ x, y }) => {
@@ -42,6 +42,8 @@ export default function Board({ game, onOpen, disabled }: Props) {
           <button
             key={`${x},${y}`}
             type="button"
+            data-open={isOpen ? (isGem ? 'gem' : 'empty') : undefined}
+            aria-label={`${y + 1}행 ${x + 1}열 ${isOpen ? cell.label ?? '빈칸' : '열기'}`}
             disabled={disabled || isOpen}
             onClick={() => onOpen(x, y)}
             title={isGem ? (cell!.label ?? undefined) : undefined}

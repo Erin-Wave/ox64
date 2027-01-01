@@ -74,7 +74,7 @@ export default function GameBoard() {
   };
 
   return (
-    <div className="mx-auto flex w-full max-w-3xl flex-col gap-3">
+    <div className="d-run mx-auto flex w-full flex-col gap-3">
       {error && (
         <p className="flex items-center justify-between gap-3 rounded-lg bg-downDim px-3 py-2 text-xs text-down">
           <span>{error}</span>
@@ -85,7 +85,7 @@ export default function GameBoard() {
       )}
 
       {/* ── 상단 상태바: 던전 진행도 · 체력 · 타이머 ── */}
-      <div className="flex flex-col gap-2.5 rounded-2xl border border-border bg-panel px-4 py-3">
+      <div className="d-clock flex flex-col gap-2.5 rounded-2xl border border-border bg-panel px-4 py-3">
         <div className="flex items-center justify-between gap-3">
           <div className="min-w-0">
             <p className="truncate text-sm font-bold">{dungeon?.name ?? '던전'}</p>
@@ -133,7 +133,7 @@ export default function GameBoard() {
 
       {/* ── 현재 카드 ── */}
       {current && active && (
-        <div className="rounded-2xl border border-border bg-panel p-4">
+        <div className="d-event rounded-2xl border border-border bg-panel p-4">
           <div className="mb-1 flex flex-wrap items-center gap-2">
             <span className="text-lg">{EVENT_TYPE_META[current.type].emoji}</span>
             <span className="text-base font-extrabold" style={{ color: EVENT_TYPE_META[current.type].color }}>
@@ -200,7 +200,7 @@ export default function GameBoard() {
 
       {/* ── 내 손패 + 행동 ── */}
       {me && (
-        <div className="rounded-2xl border border-accent/40 bg-panel p-4">
+        <div className="d-hand rounded-2xl border border-accent/40 bg-panel p-4">
           <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
             <span className="text-sm font-bold" style={{ color: myHero ? HERO_COLORS[myHero.id] : undefined }}>
               내 손패 · {myHero?.name}

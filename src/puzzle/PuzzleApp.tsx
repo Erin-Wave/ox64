@@ -1,5 +1,7 @@
 import { useEffect } from 'react';
-import Logo from '@/components/Logo';
+import { Cover, GameBar } from '@/arcade/Arcade';
+import { Check, ChevronRight, Gem, Trophy } from 'lucide-react';
+import './puzzle.css';
 import PuzzleLogin from './PuzzleLogin';
 import Board from './Board';
 import Legend, { ShapeIcon } from './Legend';
@@ -29,6 +31,7 @@ export default function PuzzleApp() {
 function PuzzleGame() {
   const currency = usePuzzleStore((s) => s.currency);
   const bestLevel = usePuzzleStore((s) => s.bestLevel);
+  const wins = usePuzzleStore((s) => s.gamesWon);
   const refillsLeft = usePuzzleStore((s) => s.refillsLeft);
   const activeGame = usePuzzleStore((s) => s.activeGame);
   const levels = usePuzzleStore((s) => s.levels);
@@ -52,25 +55,11 @@ function PuzzleGame() {
   const finished = activeGame && activeGame.status !== 'active';
 
   return (
-    <div className="flex min-h-screen flex-col bg-bg text-text">
-      <header className="flex items-center justify-between border-b border-border bg-panel px-4 py-3">
-        <div className="flex items-center gap-2.5">
-          <Logo className="h-5 w-auto text-text" />
-          <span className="text-sm font-bold">보석찾기</span>
-        </div>
-        <div className="flex items-center gap-3 text-xs">
-          <span className="rounded-full bg-panel2 px-3 py-1.5 font-bold text-accent">◆ {currency.toLocaleString()}</span>
-          <span className="hidden text-muted sm:inline">최고 레벨 {bestLevel}</span>
-          <a href="/" className="text-muted underline decoration-dotted underline-offset-2 hover:text-text">
-            트레이딩
-          </a>
-          <button onClick={() => logout()} className="text-muted hover:text-text">
-            로그아웃
-          </button>
-        </div>
-      </header>
-
-      <main className="mx-auto flex w-full max-w-2xl flex-1 flex-col gap-4 px-4 py-5">
+    <div className="arcade arc-game puzzle" data-game="puzzle">
+      <GameBar game="puzzle" logout={logout}>
+        <span className="arc-balance" title="보유 재화"><Gem size={18} />{currency.toLocaleString()}</span>
+      </GameBar>
+      <main className="puzzle-main">
         {error && <p className="rounded-lg bg-downDim px-3 py-2 text-xs text-down">{error}</p>}
 
         {currency <= 0 && (
@@ -86,25 +75,32 @@ function PuzzleGame() {
           </div>
         )}
 
-        {!activeGame || finished ? (
-          <LevelSelect levels={levels} currency={currency} busy={busy} onStart={start} />
-        ) : (
-          <div />
+        {!activeGame && (
+          <>
+            <Cover game="puzzle" />
+            <div className="arc-section">
+              <h2>레벨 선택</h2>
+              <span><Trophy size={15} />최고 레벨 {bestLevel} · 클리어 {wins}회</span>
+            </div>
+            <LevelSelect levels={levels} currency={currency} best={bestLevel} busy={busy} onStart={start} />
+          </>
         )}
 
         {activeGame && (
-          <div className="flex flex-col gap-3 rounded-2xl border border-border bg-panel p-4">
-            <div className="flex items-center justify-between text-xs">
-              <span className="font-bold">레벨 {activeGame.level}</span>
-              <span className="text-muted">
-                보석 {activeGame.gemsFound}/{activeGame.gemsTotal} · 사용한 재화 {activeGame.spent}
-              </span>
+          <div className="puzzle-play">
+            <div className="puzzle-intro">
+              <h1>레벨 {activeGame.level}</h1>
+              <div>보석 <strong>{activeGame.gemsFound} / {activeGame.gemsTotal}</strong><span>사용한 재화 {activeGame.spent}</span></div>
             </div>
-            <Legend items={activeGame.legend} />
+            <div className="puzzle-hints">
+              <h2>찾을 보석</h2>
+              <Legend items={activeGame.legend} />
+              <p>한 칸을 열 때마다 재화 {levels.find(l => l.level === activeGame.level)?.costPerOpen ?? 1}개가 필요해요. 색이 이어지는 방향을 따라가세요.</p>
+            </div>
             <Board game={activeGame} onOpen={openCell} disabled={busy || activeGame.status !== 'active'} />
-            <div className="flex items-center justify-between">
+            <div className="puzzle-controls">
               {activeGame.status === 'active' ? (
-                <button onClick={() => abandon()} disabled={busy} className="text-xs text-muted underline decoration-dotted underline-offset-2 hover:text-down">
+                <button onClick={() => { if (window.confirm('이번 판을 포기하고 레벨 선택으로 돌아갈까요?')) void abandon(); }} disabled={busy} className="text-xs text-muted underline decoration-dotted underline-offset-2 hover:text-down">
                   포기하기
                 </button>
               ) : (
@@ -160,35 +156,35 @@ function PuzzleGame() {
 function LevelSelect({
   levels,
   currency,
+  best,
   busy,
   onStart,
 }: {
   levels: PuzzleLevelInfo[];
   currency: number;
+  best: number;
   busy: boolean;
   onStart: (level: number) => void;
 }) {
   return (
-    <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
+    <div className="puzzle-levels">
       {levels.map((l) => (
         <button
           key={l.level}
           onClick={() => onStart(l.level)}
           disabled={busy || currency <= 0}
-          className="flex flex-col gap-1.5 rounded-xl border border-border bg-panel p-3.5 text-left transition hover:border-accent disabled:cursor-not-allowed disabled:opacity-40"
+          aria-label={`레벨 ${l.level} 시작`}
         >
-          <span className="text-sm font-extrabold">레벨 {l.level}</span>
-          <span className="text-[11px] text-muted">
-            {l.size}×{l.size} 보드 · 보석 {l.gemsTotal}개
-          </span>
-          <div className="flex flex-wrap gap-1.5">
+          <span className="puzzle-lvl">레벨 {l.level}{best === l.level ? <Check size={19} /> : <ChevronRight size={18} />}</span>
+          <span>{l.size}×{l.size} 보드 · 보석 {l.gemsTotal}개</span>
+          <div className="puzzle-shapes">
             {l.types.map((t) => (
               <span key={t.typeKey} className="flex items-center gap-1" title={`${t.label} x${t.count}`}>
-                <ShapeIcon shape={t.shape} color={t.color} cell={4} />
+                <ShapeIcon shape={t.shape} color={t.color} cell={6} />
               </span>
             ))}
           </div>
-          <span className="text-[11px] text-accent">클리어 시 +{l.reward}</span>
+          <span className="puzzle-reward"><Gem size={14} />클리어 +{l.reward}</span>
         </button>
       ))}
     </div>

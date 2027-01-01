@@ -1,3 +1,4 @@
+import Chest from './Chest';
 import { useState } from 'react';
 import { useCrateStore } from './useCrateStore';
 import { JACKPOT_STYLE, fmtG, tierOf } from './data';
@@ -37,7 +38,7 @@ export default function OpenStage() {
   const jp = session?.jackpot ? JACKPOT_STYLE[session.jackpot] : null;
 
   return (
-    <section className="relative overflow-hidden rounded-2xl border border-border bg-panel p-4">
+    <section id="boxes" className="relative overflow-hidden rounded-2xl border border-border bg-panel p-4">
       {/* 잭팟 플래시 — 무대 전체를 한 번 덮는다(1/2,000 이라 대부분 평생 못 본다) */}
       {jp && <div className="crate-flash absolute inset-0 z-10 rounded-2xl" style={{ background: jp.glow }} />}
 
@@ -46,7 +47,7 @@ export default function OpenStage() {
         <span className="text-xs text-muted">{totalOwned === 0 ? '상점에서 상자를 사세요' : `${totalOwned}개 보유`}</span>
       </div>
 
-      <div className="grid grid-cols-3 gap-2 sm:grid-cols-5">
+      <div className="crate-cases">
         {owned.map((c) => {
           const has = c.count > 0;
           const bulk = Math.min(c.count, maxOpen);
@@ -59,6 +60,7 @@ export default function OpenStage() {
               }
             >
               <button
+                aria-label={`${c.name} 1개 열기`}
                 onClick={() => has && doOpen(c.level, 1)}
                 disabled={!has || busy}
                 title={has ? `${c.name} 1개 열기` : '보유한 상자가 없습니다'}
@@ -68,7 +70,7 @@ export default function OpenStage() {
                   (shaking === c.level ? ' crate-shake' : '')
                 }
               >
-                {c.emoji}
+                <Chest level={c.level} />
               </button>
               <div className="text-[11px] font-bold">
                 Lv{c.level} <span className="text-muted">×{c.count}</span>
@@ -119,7 +121,7 @@ export default function OpenStage() {
 
       {/* ── 골드복권 결과 ── */}
       {scratchResult && (
-        <div className="relative z-20 mt-4 rounded-xl border border-[#ffcc33]/50 bg-panel2 p-3">
+        <div aria-live="polite" className="relative z-20 mt-4 rounded-xl border border-[#ffcc33]/50 bg-panel2 p-3">
           <div className="mb-2 flex items-center justify-between">
             <span className="text-xs font-bold">
               🎫 복권 {scratchResult.count}장 · 합계{' '}

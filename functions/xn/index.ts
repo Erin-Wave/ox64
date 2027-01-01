@@ -27,14 +27,15 @@ export function onRequestGet(): Response {
   const nonce = crypto.randomUUID();
   const html = `<!doctype html><html lang="ko"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex, nofollow">
-<meta name="color-scheme" content="dark"><meta name="theme-color" content="#0F1730"><title>XNova</title><link rel="icon" href="${GAME}/favicon.ico">
-<style>html,body{margin:0;height:100%;background:#0F1730;color:#E6EBFB;font-family:'Segoe UI','Malgun Gothic','Apple SD Gothic Neo',sans-serif}
-body{display:flex;align-items:center;justify-content:center}
-.c{max-width:360px;padding:28px 24px;margin:16px;background:#1B2745;border:1px solid #33497D;border-radius:14px;text-align:center;word-break:keep-all}
-h1{font-size:18px;margin:12px 0 8px}p{font-size:15px;line-height:1.6;color:#A9B6D3;margin:0 0 18px}
-a,button{display:block;box-sizing:border-box;width:100%;margin-top:10px;padding:0;border-radius:10px;border:1px solid #33497D;background:none;color:#E6EBFB;font-family:inherit;font-size:15px;font-weight:600;line-height:46px;text-decoration:none;cursor:pointer}
-.main{background:#59C9E0;border-color:#59C9E0;color:#04131A}[hidden]{display:none}</style></head><body><div class="c"><img src="${GAME}/images/app/xn-192.png" width="72" height="72" alt="">
-<h1>XNova</h1><p id="say">게임으로 넘어가고 있습니다.</p><button id="copy" class="main" type="button" hidden>주소 복사</button><a id="open" class="main" href="${GAME}/" rel="noopener">XNova 열기</a><a href="/">ox64로 가기</a></div>
+<meta name="color-scheme" content="dark"><meta name="theme-color" content="#080f1b"><title>XNova</title><link rel="icon" href="${GAME}/favicon.ico">
+<style>
+*{box-sizing:border-box}body{margin:0;min-height:100vh;min-height:100svh;display:grid;place-items:center;background:#030913;color:#eff6ff;font-family:system-ui,'Apple SD Gothic Neo','Malgun Gothic',sans-serif}
+.c{width:min(100%,460px);word-break:keep-all;padding:0 24px 36px}
+.c::before{content:"";display:block;height:clamp(165px,36svh,320px);margin:0 -24px -20px;background:linear-gradient(0deg,#030913,transparent 50%),url(${GAME}/css/horizon-v1.webp) 74% center/cover;border-radius:16px}
+h1{position:relative;margin:0 0 18px}h1 img{width:190px;display:block}p{font-size:15px;line-height:1.7;color:#b6cbe2;margin:0 0 26px}
+a,button{display:block;width:100%;margin-top:10px;padding:14px 10px;border-radius:10px;border:1px solid #324963;background:#101d2e;color:#ecf5ff;line-height:1.45;text-decoration:none;text-align:center;cursor:pointer;font-family:inherit;font-size:16px;font-weight:700}
+.main{background:#67daff;border-color:#67daff;color:#031524}a:last-child{border-color:transparent;background:none;color:#9db7d6;font-size:14px}[hidden]{display:none}
+</style></head><body><div class="c"><h1><img src="${GAME}/css/xnova-v1.svg" alt="XNova"></h1><p id="say">게임으로 넘어가고 있습니다.</p><button id="copy" class="main" type="button" hidden>주소 복사</button><a id="open" class="main" href="${GAME}/" rel="noopener">XNova 열기</a><a href="/">ox64로 가기</a></div>
 <script nonce="${nonce}">${SCRIPT}</script></body></html>`;
   return new Response(html, {
     headers: {

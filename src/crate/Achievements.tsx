@@ -109,7 +109,7 @@ export function AchievementToast() {
   const a = queue[0];
   if (!a) return null;
   return (
-    <div className="pointer-events-none fixed inset-x-0 top-16 z-40 flex justify-center px-4">
+    <div className="crate-notice pointer-events-none fixed inset-x-0 top-16 z-40 flex justify-center px-4">
       <button
         onClick={pop}
         className="crate-pop pointer-events-auto rounded-xl border border-accent/50 bg-elevated px-4 py-2.5 text-left shadow-2xl"

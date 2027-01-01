@@ -1,5 +1,6 @@
 import { useEffect } from 'react';
-import Logo from '@/components/Logo';
+import { GameBar } from '@/arcade/Arcade';
+import './dungeon.css';
 import DungeonLogin from './DungeonLogin';
 import Lobby from './Lobby';
 import GameBoard from './GameBoard';
@@ -44,26 +45,9 @@ function DungeonGame() {
   const inRun = room && room.status !== 'lobby';
 
   return (
-    <div className="flex min-h-screen flex-col bg-bg text-text">
-      <header className="flex items-center justify-between border-b border-border bg-panel px-4 py-3">
-        <div className="flex items-center gap-2.5">
-          <Logo className="h-5 w-auto text-text" />
-          <span className="text-sm font-bold">5분 던전</span>
-        </div>
-        <div className="flex items-center gap-3 text-xs">
-          <a href="/b" className="text-muted underline decoration-dotted underline-offset-2 hover:text-text">
-            보석찾기
-          </a>
-          <a href="/" className="text-muted underline decoration-dotted underline-offset-2 hover:text-text">
-            트레이딩
-          </a>
-          <button onClick={() => logout()} className="text-muted hover:text-text">
-            로그아웃
-          </button>
-        </div>
-      </header>
-
-      <main className="mx-auto w-full flex-1 px-3 py-4 sm:px-4 sm:py-5">{inRun ? <GameBoard /> : <Lobby />}</main>
+    <div className="arcade arc-game dungeon" data-game="dungeon">
+      <GameBar game="dungeon" logout={logout} />
+      <main>{inRun ? <GameBoard /> : <Lobby />}</main>
     </div>
   );
 }
