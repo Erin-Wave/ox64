@@ -1,246 +1,161 @@
-import type { RefObject } from 'react';
-import { BUILDINGS, BUILD_ORDER, UNITS, nameOf } from './data';
+import { useRef, type RefObject } from 'react';
+import { Crosshair, Hand, House, Minus, Pause, Plus, UserRoundSearch } from 'lucide-react';
+import type { Controls } from './controls';
+import { nameOf, UNITS } from './data';
 import { unitTint } from './render';
+import { PLAYER, type Entity } from './types';
 
-export interface HudSel {
-  ids: number[];
-  /** 선택한 것들을 종류별로 묶은 요약(마린 ×8 처럼) */
-  groups: { type: string; count: number }[];
-  primary: {
-    id: number;
-    type: string;
-    kind: string;
-    owner: number;
-    hp: number;
-    maxHp: number;
-    queue: { type: string; progress: number }[];
-    rally: boolean;
-  } | null;
-  hasWorker: boolean;
-  ownUnits: boolean;
-}
-
-export interface HudProps {
-  minerals: number;
-  gas: number;
-  supplyUsed: number;
-  supplyMax: number;
-  elapsed: number;
-  sel: HudSel;
-  buildMenu: boolean;
-  placing: string | null;
-  attackMode: boolean;
-  notice: string | null;
+interface Props {
+  ctl: Controls;
   minimapRef: RefObject<HTMLCanvasElement>;
   minimapSize: number;
-  onMinimapDown: (e: React.PointerEvent<HTMLCanvasElement>) => void;
-  onMinimapMove: (e: React.PointerEvent<HTMLCanvasElement>) => void;
-  onMinimapUp: () => void;
-  onCommand: (cmd: 'attackMove' | 'stop' | 'hold' | 'buildMenu' | 'cancel') => void;
-  onBuild: (type: string) => void;
-  onTrain: (type: string) => void;
-  onCancelTrain: (index: number) => void;
+  onPause: () => void;
+  refresh: () => void;
 }
 
-const fmtTime = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
+const fmtTime = (s: number) => Math.floor(s / 60) + ':' + String(Math.floor(s % 60)).padStart(2, '0');
 
-function Btn({
-  label,
-  sub,
-  hotkey,
-  onClick,
-  disabled,
-  tint,
-  active,
-  title,
-}: {
-  label: string;
-  sub?: string;
-  hotkey?: string;
-  onClick: () => void;
-  disabled?: boolean;
-  tint?: string;
-  active?: boolean;
-  title?: string;
-}) {
-  return (
-    <button
-      onClick={onClick}
-      disabled={disabled}
-      title={title}
-      className={
-        // 폰에서도 손가락으로 누를 수 있는 크기를 유지한다(터치 타깃 최소 44px 권장)
-        'relative flex h-12 w-[4.2rem] flex-col items-center justify-center gap-0.5 rounded-md border text-[10px] font-bold leading-tight transition sm:h-14 sm:w-[4.6rem] sm:text-[11px] ' +
-        (active ? 'border-accent bg-panel2 ' : 'border-border bg-panel2/60 hover:border-accent ') +
-        'disabled:cursor-not-allowed disabled:opacity-35'
-      }
-      style={tint ? { color: tint } : undefined}
-    >
-      <span>{label}</span>
-      {sub && <span className="text-[9px] font-normal text-muted">{sub}</span>}
-      {hotkey && <span className="absolute right-1 top-0.5 text-[8px] text-muted">{hotkey}</span>}
-    </button>
-  );
+function Group({ ctl, code, refresh }: Pick<Props, 'ctl' | 'refresh'> & { code: string }) {
+  const timer = useRef(0);
+  const stored = useRef(false);
+  const members = ctl.groups.get(code)?.filter(id => ctl.g.byId.has(id)) ?? [];
+  const active = members.length > 0 && members.length === ctl.g.selection.length && members.every(id => ctl.g.selection.includes(id));
+  return <button type="button" title={code + '번 부대 · 길게 눌러 지정 · 두 번 눌러 이동'} aria-pressed={active}
+    onContextMenu={e => e.preventDefault()}
+    onPointerDown={e => {
+      if (e.button !== 0) return;
+      stored.current = false;
+      timer.current = window.setTimeout(() => {
+        if (!ctl.active) return;
+        ctl.group(code, 'store');
+        stored.current = true;
+        refresh();
+      }, 450);
+    }}
+    onPointerUp={() => clearTimeout(timer.current)}
+    onPointerCancel={() => clearTimeout(timer.current)}
+    onPointerLeave={() => clearTimeout(timer.current)}
+    onClick={e => {
+      if (!stored.current && ctl.active) ctl.group(code, e.ctrlKey || e.metaKey ? 'store' : e.shiftKey ? 'add' : 'recall');
+      stored.current = false;
+      refresh();
+    }}>
+    {code}{members.length > 0 && <small>{members.length}</small>}
+  </button>;
 }
 
-export default function Hud(p: HudProps) {
-  const { sel } = p;
-  const supplyBlocked = p.supplyUsed >= p.supplyMax;
-  const prim = sel.primary;
-  const primIsOwnBuilding = prim && prim.kind === 'building' && prim.owner === 0;
-  const produces = primIsOwnBuilding ? (BUILDINGS[prim.type]?.produces ?? []) : [];
+function info(ctl: Controls, e: Entity) {
+  if (e.kind === 'resource') return '잔량 ' + e.amount;
+  if (e.progress < 1) return (ctl.g.builder(e) ? '건설 중 ' : '건설 중단 ') + Math.floor(e.progress * 100) + '%';
+  if (e.queue.length) return nameOf(e.queue[0].type) + ' 생산 중 · ' + Math.ceil(e.queue[0].left) + '초';
+  if (e.sieged) return '시즈 모드';
+  if (e.kind === 'building') return e.rally ? '집결지 지정됨' : '';
+  const text = {
+    idle: '대기', build: nameOf(e.order.buildType ?? '') + ' 건설', gather: '채집', return: '반납', hold: '사수',
+    move: '이동', repair: '수리', attackMove: '공격 이동', attack: '공격', patrol: '순찰',
+  }[e.order.kind];
+  return text + (e.pending.length ? ' · 예약 ' + e.pending.length : '');
+}
 
-  return (
-    <>
-      {/* 상단 자원 표시 */}
-      <div className="rts-stock pointer-events-none absolute right-3 top-3 flex items-center gap-3 rounded-lg bg-black/60 px-3 py-1.5 font-mono text-sm tabular-nums text-white shadow-lg">
-        <span className="text-[#4fd8f5]">◆ {p.minerals}</span>
-        <span className="text-[#3fce7a]">▲ {p.gas}</span>
-        <span className={supplyBlocked ? 'text-[#ff7676]' : 'text-white'}>
-          ⛨ {p.supplyUsed}/{p.supplyMax}
-        </span>
-        <span className="text-white/80">{fmtTime(p.elapsed)}</span>
+export default function Hud({ ctl, minimapRef, minimapSize, onPause, refresh }: Props) {
+  // 모바일 브라우저가 드래그 직후 합성 click을 생략해도 첫 명령을 받는다.
+  const lastTouch = useRef(-1000);
+  function press(invoke: (shift: boolean) => void) {
+    return {
+      onPointerUp(e: React.PointerEvent<HTMLButtonElement>) {
+        if (e.pointerType !== 'touch' || !e.isPrimary) return;
+        const rect = e.currentTarget.getBoundingClientRect();
+        if (e.clientX < rect.left || e.clientX > rect.right || e.clientY < rect.top || e.clientY > rect.bottom) return;
+        lastTouch.current = performance.now();
+        invoke(e.shiftKey);
+      },
+      onClick(e: React.MouseEvent<HTMLButtonElement>) {
+        if (!e.detail || performance.now() - lastTouch.current >= 480) invoke(e.shiftKey);
+      },
+    };
+  }
+  const g = ctl.g;
+  const p = g.players[PLAYER];
+  const selected = ctl.selected;
+  const first = selected[0];
+  const b = ctl.building;
+  const counts = new Map<string, number>();
+  for (const e of selected) counts.set(e.type, (counts.get(e.type) ?? 0) + 1);
+  const title = [...counts.entries()].map(([type, n]) => nameOf(type) + (n > 1 ? ' ×' + n : '')).join(' · ');
+  const actions = ctl.actions();
+  const idle = g.unitsOf(PLAYER).filter(u => u.type === 'scv' && u.order.kind === 'idle').length;
+  const toast = ctl.toast.until > performance.now() ? ctl.toast : null;
+  const pausedAtCap = b?.queue.length && p.supplyUsed + UNITS[b.queue[0].type].supply > p.supplyMax;
+  const zoom = (scale: number) => {
+    ctl.view.zoomAt(ctl.view.zoom * scale);
+    refresh();
+  };
+
+  return <>
+    <div className="rts-top">
+      <div className="rts-tools">
+        <button title="일시정지 · 설정 (F10)" aria-label="일시정지" {...press(onPause)}><Pause /></button>
+        <button title="본진 이동 (Backspace)" aria-label="본진 이동" {...press(() => ctl.base())}><House /></button>
+        <button title="쉬는 일꾼 (.)" aria-label="쉬는 일꾼" {...press(() => ctl.idle())}><UserRoundSearch />{!!idle && <small>{idle}</small>}</button>
       </div>
-
-      {p.placing && (
-        <div className="rts-intent pointer-events-none absolute left-1/2 top-3 -translate-x-1/2 rounded-full bg-black/70 px-4 py-1.5 text-xs font-bold text-white">
-          {nameOf(p.placing)} 지을 곳을 선택하세요
-        </div>
-      )}
-      {p.attackMode && (
-        <div className="rts-intent absolute left-1/2 top-3 -translate-x-1/2 rounded-full bg-[#902f2a]/95 px-4 py-1.5 text-xs font-bold text-white">
-          공격할 지점을 선택하세요 <button className="p-2 underline" onClick={() => p.onCommand('cancel')}>취소</button>
-        </div>
-      )}
-      {p.notice && (
-        <div className="pointer-events-none absolute left-1/2 top-14 -translate-x-1/2 rounded-md bg-[#c9433a] px-3 py-1.5 text-xs font-bold text-white shadow-lg">
-          {p.notice}
-        </div>
-      )}
-
-      {/* 하단 콘솔: 미니맵 / 선택 정보 / 커맨드 카드.
-          좁은 화면에선 미니맵을 줄이고 선택 정보를 숨겨 커맨드 카드가 밀려나지 않게 한다. */}
-      <div className="rts-deck flex shrink-0 items-stretch gap-1.5 border-t border-border bg-panel p-1.5 sm:gap-2 sm:p-2">
-        <canvas
-          ref={p.minimapRef}
-          width={p.minimapSize}
-          height={p.minimapSize}
-          onPointerDown={p.onMinimapDown}
-          onPointerMove={p.onMinimapMove}
-          onPointerUp={p.onMinimapUp}
-          onPointerLeave={p.onMinimapUp}
-          onContextMenu={(e) => e.preventDefault()}
-          className="aspect-square h-[104px] w-[104px] shrink-0 cursor-pointer rounded border border-border sm:h-[168px] sm:w-[168px]"
-          style={{ touchAction: 'none' }}
-        />
-
-        <div className="hidden min-w-0 flex-1 rounded border border-border bg-panel2/40 p-2 md:block">
-          {sel.ids.length === 0 ? (
-            <p className="text-[11px] leading-relaxed text-muted">
-              좌클릭·드래그로 선택하고 우클릭으로 이동/공격/채집합니다. 일꾼을 고른 뒤 <b className="text-text">건설(B)</b>로 건물을
-              짓고, 커맨드 센터를 골라 일꾼을 뽑으세요.
-            </p>
-          ) : (
-            <div className="flex h-full flex-col gap-1.5">
-              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
-                {sel.groups.map((g) => (
-                  <span key={g.type} style={{ color: unitTint(g.type) }} className="font-bold">
-                    {nameOf(g.type)}
-                    {g.count > 1 && <span className="ml-1 text-muted">×{g.count}</span>}
-                  </span>
-                ))}
-              </div>
-              {prim && (
-                <>
-                  <div className="flex items-center gap-2 text-[11px] text-muted">
-                    <span className="h-1.5 w-24 overflow-hidden rounded-full bg-black/40">
-                      <span
-                        className="block h-full rounded-full"
-                        style={{
-                          width: `${(prim.hp / prim.maxHp) * 100}%`,
-                          background: prim.hp / prim.maxHp > 0.6 ? '#4ade80' : prim.hp / prim.maxHp > 0.3 ? '#facc15' : '#f87171',
-                        }}
-                      />
-                    </span>
-                    <span className="tabular-nums">
-                      {Math.ceil(prim.hp)}/{prim.maxHp}
-                    </span>
-                    {prim.rally && <span className="text-accent">랠리 지정됨</span>}
-                  </div>
-                  <p className="text-[10px] leading-snug text-muted">
-                    {UNITS[prim.type]?.desc ?? BUILDINGS[prim.type]?.desc ?? ''}
-                  </p>
-                  {prim.queue.length > 0 && (
-                    <div className="flex items-center gap-1.5">
-                      {prim.queue.map((q, i) => (
-                        <button
-                          key={i}
-                          onClick={() => p.onCancelTrain(i)}
-                          title="클릭해서 취소(자원 환불)"
-                          className="relative h-8 w-8 overflow-hidden rounded border border-border bg-panel2 text-[9px] font-bold hover:border-down"
-                          style={{ color: unitTint(q.type) }}
-                        >
-                          {nameOf(q.type).slice(0, 2)}
-                          <span className="absolute bottom-0 left-0 h-1 bg-accent" style={{ width: `${q.progress * 100}%` }} />
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                </>
-              )}
-            </div>
-          )}
-        </div>
-
-        <div className="rts-commands flex min-w-0 flex-1 flex-wrap content-start gap-1 overflow-y-auto sm:gap-1.5 md:flex-none md:overflow-visible" style={{ maxWidth: '100%' }}>
-          {!p.buildMenu && !sel.ownUnits && !produces.length && <p className="rts-tip">{sel.ids.length ? sel.groups.map((g) => nameOf(g.type)).join(', ') : '유닛이나 건물을 선택하세요.'}</p>}
-          {p.buildMenu
-            ? BUILD_ORDER.map((t) => {
-                const b = BUILDINGS[t];
-                const lack = p.minerals < b.costM || p.gas < b.costG;
-                return (
-                  <Btn
-                    key={t}
-                    label={b.name.replace('서플라이 ', '')}
-                    sub={`${b.costM}${b.costG ? `/${b.costG}` : ''}`}
-                    hotkey={b.hotkey}
-                    disabled={lack}
-                    active={p.placing === t}
-                    title={`${b.desc}${lack ? ' — 자원이 부족합니다' : ''}`}
-                    onClick={() => p.onBuild(t)}
-                  />
-                );
-              }).concat(
-                <Btn key="__cancel" label="취소" hotkey="Esc" onClick={() => p.onCommand('cancel')} />,
-              )
-            : [
-                ...produces.map((t) => {
-                  const u = UNITS[t];
-                  const lack = p.minerals < u.costM || p.gas < u.costG;
-                  return (
-                    <Btn
-                      key={t}
-                      label={u.name}
-                      sub={`${u.costM}${u.costG ? `/${u.costG}` : ''}`}
-                      hotkey={u.hotkey}
-                      tint={unitTint(t)}
-                      disabled={lack}
-                      title={`${u.desc}${lack ? ' — 자원이 부족합니다' : ''}`}
-                      onClick={() => p.onTrain(t)}
-                    />
-                  );
-                }),
-                ...(sel.ownUnits
-                  ? [
-                      <Btn key="am" label="공격 이동" hotkey="A" active={p.attackMode} onClick={() => p.onCommand('attackMove')} />,
-                      <Btn key="st" label="정지" hotkey="S" onClick={() => p.onCommand('stop')} />,
-                      <Btn key="hd" label="사수" hotkey="H" onClick={() => p.onCommand('hold')} />,
-                    ]
-                  : []),
-                ...(sel.hasWorker ? [<Btn key="bd" label="건설" hotkey="B" onClick={() => p.onCommand('buildMenu')} />] : []),
-              ]}
-        </div>
+      <div className="rts-stock">
+        <span title="미네랄">◆ {Math.floor(p.minerals)}</span>
+        <span title="가스">▲ {Math.floor(p.gas)}</span>
+        <span title="인구" className={p.supplyUsed >= p.supplyMax ? 'warn' : ''}>{p.supplyUsed}/{p.supplyMax}</span>
+        <span>{fmtTime(g.elapsed)}</span>
       </div>
-    </>
-  );
+    </div>
+    <div className="rts-tools rts-view">
+      <button title="화면 끌기" aria-label="화면 끌기" aria-pressed={ctl.hand} {...press(() => { ctl.hand = !ctl.hand; refresh(); })}><Hand /></button>
+      <button title="확대" aria-label="확대" {...press(() => zoom(1.2))}><Plus /></button>
+      <button title="축소" aria-label="축소" {...press(() => zoom(1 / 1.2))}><Minus /></button>
+      <button title="최근 알림으로 이동 (Space)" aria-label="최근 알림으로 이동" className={g.lastAlert?.danger && g.elapsed - g.lastAlert.time < 5 ? 'danger' : ''} {...press(() => ctl.alert())}><Crosshair /></button>
+    </div>
+    <div className="rts-messages" role="status">
+      {toast && <span className={toast.error ? 'danger' : ''}>{toast.text}</span>}
+      {(ctl.prompt || ctl.hand) && <span className="rts-intent">{ctl.hand ? '화면 끌기 켜짐' : ctl.prompt}</span>}
+    </div>
+    <div className="rts-squads rts-tools" aria-label="부대 번호">
+      {['1','2','3','4','5','6','7','8','9','0'].map(code => <Group key={code} code={code} ctl={ctl} refresh={refresh} />)}
+    </div>
+    <div className="rts-deck">
+      <canvas ref={minimapRef} aria-label="미니맵" width={minimapSize} height={minimapSize} />
+      <div className="rts-summary">
+        {first ? <>
+          <div className="rts-status">
+            <b style={{ color: unitTint(first.type) }}>{title}</b>
+            {first.kind !== 'resource' && selected.length === 1 && <>
+              <span className="rts-health"><i style={{ width: Math.max(0, 100 * first.hp / first.maxHp) + '%' }} /></span>
+              <span>{Math.ceil(first.hp)}/{first.maxHp}</span>
+            </>}
+            <span className={pausedAtCap ? 'warn' : ''}>{pausedAtCap ? '인구 부족 · 생산 대기' : info(ctl, first)}</span>
+          </div>
+          {b && b.queue.length > 0 && <div className="rts-queue">
+            {b.queue.map((q, i) => <button key={i} title="눌러서 생산 취소" aria-label={nameOf(q.type) + ' 생산 취소 ' + (i + 1)}
+              {...press(() => { ctl.cancelTrain(b, i); refresh(); })}>
+              {nameOf(q.type).slice(0, 2)}<i style={{ width: 100 - q.left / q.total * 100 + '%' }} />
+            </button>)}
+          </div>}
+          <p>{b?.progress != null && b.progress < 1 ? '공사장을 취소하면 자원의 75%를 돌려받습니다.' :
+            b?.queue.length ? '생산 중인 유닛을 누르면 취소하고 자원을 돌려받습니다.' :
+            ctl.workers.length ? 'B + S 디팟 · B + B 배럭 · B + R 리파이너리 · V + F 팩토리' :
+            b ? '집결지는 전장이나 미니맵 우클릭으로 지정하세요.' : 'Shift로 연속 명령 · 부대 번호를 길게 눌러 저장'}</p>
+        </> : <>
+          <b>본진에서 시작하세요</b>
+          <p>일꾼을 선택하고 B 다음 S를 눌러 디팟을 지으세요. 커맨드 센터에서는 S로 일꾼을 생산합니다.</p>
+          <p>방향키 · 휠 드래그 · 미니맵으로 이동　/　F10 조작법</p>
+        </>}
+      </div>
+      <div className="rts-commands">
+        {actions.length === 0 && <p className="rts-tip">{first ? title : '일꾼이나 건물을 선택하세요'}</p>}
+        {actions.map(item => <button key={item.id} title={item.hint || item.label} data-action={item.id}
+          className={item.dim ? 'dim' : ''}
+          {...press(shift => { ctl.action(item.id, shift); refresh(); })}>
+          <span>{item.label}</span>
+          {item.cost && <small>{item.cost}</small>}
+          {item.key && <kbd>{item.key}</kbd>}
+        </button>)}
+      </div>
+    </div>
+  </>;
 }

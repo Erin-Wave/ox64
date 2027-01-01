@@ -1,17 +1,15 @@
-import { Component, useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { Component, useReducer, useEffect, useRef, useState, type ReactNode } from 'react';
 import { Cover, GameBar } from '@/arcade/Arcade';
-import { ArrowLeft, Flag, Keyboard, Play, Smartphone, Trophy } from 'lucide-react';
+import { Flag, Keyboard, Play, Smartphone, Trophy } from 'lucide-react';
 import './rts.css';
-import { Game } from './game';
+import { Controls } from './controls';
+import { bindInput } from './input';
 import { AI } from './ai';
-import { renderGame, renderMinimap, type Camera, type Ghost } from './render';
-import Hud, { type HudSel } from './Hud';
-import { BUILDINGS, BUILD_ORDER, UNITS } from './data';
-import { PLAYER, TILE, WORLD_H, WORLD_W, type Entity } from './types';
+import { renderGame, renderMinimap } from './render';
+import Hud from './Hud';
+import { TICK_S } from './types';
 
 const MINIMAP = 168;
-const EDGE = 26; // 화면 가장자리 스크롤 폭(px)
-const CAM_SPEED = 900; // px/초
 
 /** 전적은 서버가 아니라 localStorage 에 둔다 — 시뮬레이션이 통째로 클라이언트에 있어서
  * 서버에 기록해봐야 얼마든지 위조할 수 있고, 그러면 트레이딩 잔고 같은 "진짜 서버 권위"
@@ -59,34 +57,54 @@ export default function ScApp() {
   const [record, setRecord] = useState(loadRecord);
   const [seed, setSeed] = useState(0); // 재시작할 때마다 Match 를 새로 마운트
 
-  if (!started) return <Menu record={record} onStart={() => setStarted(true)} />;
+  const [practice, setPractice] = useState(false);
+  const save = (result: 'won' | 'lost' | null) => {
+    if (!result || practice) return;
+    const next = loadRecord();
+    if (result === 'won') next.win++;
+    else next.lose++;
+    try {
+      localStorage.setItem(RECORD_KEY, JSON.stringify(next));
+    } catch { /* 비공개 브라우징에서도 전투는 계속할 수 있다. */ }
+    setRecord(next);
+  };
+  if (!started) return <Menu record={record} practice={practice} setPractice={setPractice} onStart={() => setStarted(true)} />;
   return (
     <ErrorBoundary>
       <Match
-        key={seed}
-        onExit={(result) => {
-          if (result) {
-            const next = { ...loadRecord() };
-            if (result === 'won') next.win++;
-            else next.lose++;
-            // 사파리 시크릿 모드 등에서 setItem 이 예외를 던진다 — 전적 못 적는 건 사소한 일이라
-            // 그것 때문에 화면이 죽으면 안 된다.
-            try {
-              localStorage.setItem(RECORD_KEY, JSON.stringify(next));
-            } catch {
-              /* 저장 실패는 무시 */
-            }
-            setRecord(next);
-          }
-          setStarted(false);
-        }}
-        onRestart={() => setSeed((s) => s + 1)}
+        key={seed} practice={practice}
+        onExit={result => { save(result); setStarted(false); }}
+        onRestart={result => { save(result); setSeed(s => s + 1); }}
       />
     </ErrorBoundary>
   );
 }
 
-function Menu({ record, onStart }: { record: { win: number; lose: number }; onStart: () => void }) {
+type GuideMode = 'touch' | 'keys' | 'tips';
+
+function Guide({ mode }: { mode: GuideMode }) {
+  const lines = mode === 'touch' ? [
+    ['선택과 명령', '아군을 탭하거나 드래그해 선택하세요. 빈 땅은 이동, 적은 공격, 자원은 채집입니다.'],
+    ['화면 이동', '두 손가락으로 지도를 밀거나 벌려 확대하세요. 손바닥 버튼을 켜면 한 손가락으로 움직일 수 있습니다.'],
+    ['건설과 재개', '일꾼 → 건설 → 건물 → 위치 순으로 탭하세요. 공사장을 선택하면 재개하거나 취소할 수 있습니다.'],
+    ['부대와 미니맵', '부대 번호를 길게 누르면 저장됩니다. 두 번 탭해 이동하세요. 공격을 누른 후 미니맵에 목표를 찍을 수 있습니다.'],
+  ] : mode === 'keys' ? [
+    ['선택 · 부대', 'Ctrl + 클릭 또는 더블 클릭으로 같은 종류 선택 · Shift로 추가/제외 · Ctrl + 0~9 저장 · Shift + 번호 추가 · 번호 두 번으로 이동'],
+    ['이동 · 전투', 'M 이동 · S 정지 · A 공격 · P 순찰 · H 사수 · O 시즈 모드 · R 집결지 · Shift로 명령 예약 · 미니맵 우클릭으로 지시'],
+    ['건설 · 생산', 'B 다음 S 디팟 / B 배럭 / R 리파이너리 / C 커맨드 센터 · V 다음 F 팩토리 · S 일꾼 / M 마린 / F 파이어뱃 / T 탱크'],
+    ['화면 이동', '방향키 · 가장자리 · 휠 드래그 · 휠로 확대 · Shift + F2~F4 저장 후 F2~F4로 이동 · Space 알림 · Backspace 본진'],
+    ['일꾼', 'G 채집 · C 반납 · R 수리 · 마침표로 쉬는 일꾼 찾기 · 미완성 건물을 우클릭하면 공사 재개'],
+    ['취소 · 중단', 'Esc로 배치 취소 · 건설 중인 일꾼은 중단 · 공사장은 75% 환불 · 생산 대기열은 전액 환불 · F10 일시정지'],
+  ] : [
+    ['첫 건설', '드래그로 일꾼을 선택하고 디팟과 배럭을 지으세요. 여러 일꾼 중 가까운 한 명이 맡습니다.'],
+    ['자원 확보', '커맨드 센터에서 일꾼을 생산하세요. 리파이너리를 지은 일꾼은 바로 가스를 캡니다.'],
+    ['병력 생산', '배럭에서 마린을 모으고 리파이너리와 팩토리를 지어 파이어뱃과 탱크를 준비하세요.'],
+    ['기지 파괴', '오른쪽 위에 적 기지가 있습니다. 공격 명령으로 진격해 적 건물을 모두 파괴하면 승리합니다.'],
+  ];
+  return <dl>{lines.map(([name, desc]) => <div key={name}><dt>{name}</dt><dd>{desc}</dd></div>)}</dl>;
+}
+
+function Menu({ record, onStart, practice, setPractice }: { practice: boolean; setPractice: (on: boolean) => void; record: { win: number; lose: number }; onStart: () => void }) {
   const [guide, setGuide] = useState<'touch' | 'keys' | 'tips'>(() =>
     matchMedia('(pointer:coarse)').matches ? 'touch' : 'keys'
   );
@@ -95,8 +113,12 @@ function Menu({ record, onStart }: { record: { win: number; lose: number }; onSt
       <GameBar game="rts" />
       <main>
         <Cover game="rts">
+          <div className="rts-level">
+            <button aria-pressed={!practice} onClick={() => setPractice(false)}>일반</button>
+            <button aria-pressed={practice} onClick={() => setPractice(true)}>연습</button>
+          </div>
           <button className="arc-cta" onClick={onStart}><Play size={19} fill="currentColor" />게임 시작</button>
-          <div className="rts-record"><Trophy size={17} />내 전적 <strong>{record.win}승</strong><i />{record.lose}패</div>
+          {practice ? <div className="rts-record">느린 AI · 전적에 포함되지 않습니다</div> : <div className="rts-record"><Trophy size={17} />내 전적 <strong>{record.win}승</strong><i />{record.lose}패</div>}
         </Cover>
         <section className="rts-help">
           <div className="rts-guides" aria-label="플레이 가이드">
@@ -110,650 +132,138 @@ function Menu({ record, onStart }: { record: { win: number; lose: number }; onSt
               </button>
             ))}
           </div>
-          <dl>
-            {(guide === 'touch' ? [
-              ['유닛 선택', '내 유닛을 탭하거나 여러 유닛을 드래그해 한꺼번에 선택하세요.'],
-              ['명령 내리기', '땅을 탭하면 이동하고, 적을 탭하면 공격합니다. 일꾼에게는 미네랄을 지정해 주세요.'],
-              ['기지 건설', '일꾼을 선택하고 하단의 건설을 누른 뒤 건물과 위치를 차례로 고르세요.'],
-              ['화면 이동', '왼쪽 아래 미니맵을 탭하거나 드래그하면 해당 지역이 보입니다.'],
-            ] : guide === 'keys' ? [
-              ['선택과 명령', '좌클릭이나 드래그로 선택하고 우클릭으로 이동·공격·채집합니다. Shift로 추가 선택, 더블 클릭으로 같은 유닛을 선택합니다.'],
-              ['단축키', 'A 공격 이동 · S 정지 · H 사수 · B 건설 · Esc 취소'],
-              ['화면 이동', '방향키나 미니맵을 사용하거나 마우스를 화면 가장자리로 옮기세요.'],
-              ['부대 지정', 'Ctrl + 숫자 1~9로 부대를 지정하고 해당 숫자를 눌러 다시 선택하세요.'],
-            ] : [
-              ['미네랄 확보', '커맨드 센터에서 일꾼을 계속 생산해 미네랄을 채집하세요.'],
-              ['인구 확보', '인구 제한에 도달하기 전에 서플라이 디팟을 지으세요.'],
-              ['병력 생산', '배럭에서 마린을 모으고 리파이너리로 가스를 캐서 파이어뱃과 시즈탱크를 준비하세요.'],
-              ['기지 파괴', '적의 건물을 모두 파괴하면 승리합니다.'],
-            ]).map(([name, desc]) => <div key={name}><dt>{name}</dt><dd>{desc}</dd></div>)}
-          </dl>
+          <Guide mode={guide} />
         </section>
       </main>
     </div>
   );
 }
 
-function Match({ onExit, onRestart }: { onExit: (r: 'won' | 'lost' | null) => void; onRestart: () => void }) {
+function Match({ onExit, onRestart, practice }: {
+  onExit: (r: 'won' | 'lost' | null) => void;
+  onRestart: (r: 'won' | 'lost') => void;
+  practice: boolean;
+}) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const minimapRef = useRef<HTMLCanvasElement>(null);
-  const wrapRef = useRef<HTMLDivElement>(null);
+  const controls = useRef<Controls | null>(null);
+  if (!controls.current) controls.current = new Controls();
+  const ctl = controls.current;
+  const [loopErr, setLoopErr] = useState('');
+  const [, refresh] = useReducer(n => n + 1, 0);
 
-  // ⚠ 게임 상태는 전부 ref 에 둔다 — 매 프레임 돌아가는 루프가 React state 를 읽으면 클로저가
-  // 낡고, state 를 쓰면 초당 60번 리렌더가 난다. React 는 HUD 표시에만 쓰고(아래 8Hz 스냅샷),
-  // 시뮬레이션/입력은 전부 ref 로 처리한다.
-  const gameRef = useRef<Game | null>(null);
-  const aiRef = useRef(new AI());
-  const camRef = useRef<Camera>({ x: 0, y: 0 });
-  const keysRef = useRef(new Set<string>());
-  const mouseRef = useRef({ x: 0, y: 0, inside: false });
-  const dragRef = useRef<{ x1: number; y1: number; x2: number; y2: number } | null>(null);
-  const placingRef = useRef<string | null>(null);
-  const attackModeRef = useRef(false);
-  const groupsRef = useRef<Map<string, number[]>>(new Map());
-  const minimapDragRef = useRef(false);
-  /** 터치로 조작 중인지 — 우클릭이 없는 기기라 탭 하나가 선택과 명령을 겸해야 한다 */
-  const touchRef = useRef(false);
-  const lastClickRef = useRef({ t: 0, id: -1 });
-  const noticeRef = useRef<{ text: string; until: number } | null>(null);
-
-  const [hud, setHud] = useState({
-    minerals: 0,
-    gas: 0,
-    supplyUsed: 0,
-    supplyMax: 0,
-    elapsed: 0,
-    sel: { ids: [], groups: [], primary: null, hasWorker: false, ownUnits: false } as HudSel,
-    buildMenu: false,
-    placing: null as string | null,
-    attackMode: false,
-    notice: null as string | null,
-    status: 'playing' as 'playing' | 'won' | 'lost',
-  });
-  const [buildMenu, setBuildMenu] = useState(false);
-  const [loopErr, setLoopErr] = useState<string | null>(null);
-  const buildMenuRef = useRef(false);
-  buildMenuRef.current = buildMenu;
-
-  if (!gameRef.current) {
-    gameRef.current = new Game();
-  }
-
-  const notify = useCallback((text: string) => {
-    noticeRef.current = { text, until: performance.now() + 2200 };
-  }, []);
-
-  const clampCam = useCallback(() => {
-    const c = canvasRef.current;
-    if (!c) return;
-    const vw = c.clientWidth;
-    const vh = c.clientHeight;
-    camRef.current.x = Math.max(0, Math.min(camRef.current.x, WORLD_W - vw));
-    camRef.current.y = Math.max(0, Math.min(camRef.current.y, WORLD_H - vh));
-  }, []);
-
-  const centerOn = useCallback(
-    (wx: number, wy: number) => {
-      const c = canvasRef.current;
-      if (!c) return;
-      camRef.current.x = wx - c.clientWidth / 2;
-      camRef.current.y = wy - c.clientHeight / 2;
-      clampCam();
-    },
-    [clampCam],
-  );
-
-  // ── 메인 루프 ────────────────────────────────────────────────
   useEffect(() => {
+    const canvas = canvasRef.current!;
+    const mm = minimapRef.current!;
+    const ctx = canvas.getContext('2d');
+    const mctx = mm.getContext('2d');
+    if (!ctx || !mctx) {
+      setLoopErr('화면을 초기화할 수 없습니다.');
+      return;
+    }
+    const { g, view } = ctl;
+    const ai = new AI(undefined, practice);
+    const unbind = bindInput(ctl, canvas, mm);
     let raf = 0;
-    let prev = performance.now();
-    let hudAcc = 0;
-    let mapAcc = 0;
-    let viewW = 0;
-    let viewH = 0;
-
-    // ⚠ 게임 루프는 React 렌더 밖(rAF)이라 **에러 바운더리가 못 잡는다** — 여기서 예외가 나면
-    // 화면만 멈추고 원인은 아무 데도 안 남는다. 직접 감싸서 무엇이 터졌는지 화면에 띄운다.
-    const loop = (now: number) => {
-      raf = requestAnimationFrame(loop);
-      try {
-        frame(now);
-      } catch (err) {
-        cancelAnimationFrame(raf);
-        console.error('[s1] loop', err);
-        setLoopErr(err instanceof Error ? `${err.message}` : String(err));
-      }
-    };
+    let last = performance.now();
+    let nextMap = 0, nextHud = 0;
+    let frozen = false;
 
     const frame = (now: number) => {
-      const dtMs = Math.min(now - prev, 200);
-      prev = now;
-      const g = gameRef.current;
-      const canvas = canvasRef.current;
-      if (!g || !canvas) return;
-
-      // 캔버스 크기 동기화(레이아웃 변화/DPR 대응).
-      // ⚠ **크기가 몇 px 흔들리는 정도로는 다시 잡지 않는다.** canvas.width 대입은 백버퍼를
-      // 통째로 재할당하는데, 모바일은 스크롤에 따라 주소창이 접혔다 펴지며 clientHeight 가
-      // 프레임마다 바뀐다 — 그대로 두면 초당 60번 대형 버퍼를 재할당해 탭이 메모리로 죽는다
-      // (모바일에서 시작 몇 초 뒤 흰 화면으로 튕기던 원인). 아래 touch-action/dvh 로 주소창이
-      // 움직이는 것 자체도 막지만, 방어를 이중으로 둔다.
-      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const dt = Math.max(0, Math.min(now - last, 200));
+      last = now;
       const cw = canvas.clientWidth;
       const ch = canvas.clientHeight;
-      const wantW = Math.round(cw * dpr);
-      const wantH = Math.round(ch * dpr);
-      if (Math.abs(canvas.width - wantW) > 8 || Math.abs(canvas.height - wantH) > 8) {
-        canvas.width = wantW;
-        canvas.height = wantH;
+      if (!cw || !ch) return;
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const w = Math.round(cw * dpr), h = Math.round(ch * dpr);
+      // 모바일 주소창 흔들림 때문에 매 프레임 백버퍼가 재할당되지 않게 8px 여유를 둔다.
+      if (Math.abs(canvas.width - w) > 8 || Math.abs(canvas.height - h) > 8) {
+        canvas.width = w;
+        canvas.height = h;
+        frozen = false;
       }
-      if (cw === 0 || ch === 0) return; // 레이아웃 전(폭 0)엔 그리지 않는다
-      // 기기의 실제 화면 크기로 기지를 가운데 놓고, 회전할 때 보고 있던 위치를 유지한다.
-      if (viewW !== cw || viewH !== ch) {
-        const base = g.map.bases[PLAYER];
-        centerOn(
-          viewW ? camRef.current.x + viewW / 2 : (base.bx + 2) * TILE,
-          viewH ? camRef.current.y + viewH / 2 : (base.by + 1) * TILE,
-        );
-        viewW = cw;
-        viewH = ch;
+      view.resize(cw, ch, ctl.home);
+      if (ctl.active) {
+        g.update(dt * ctl.speed, () => ai.update(g, TICK_S));
+        ctl.update(dt);
       }
-      const ctx = canvas.getContext('2d');
-      if (!ctx) return;
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-
-      // 카메라 이동(키 + 화면 가장자리)
-      const dt = dtMs / 1000;
-      const k = keysRef.current;
-      let dx = 0;
-      let dy = 0;
-      // ⚠ 카메라는 **방향키만** 쓴다(WASD 아님) — A=공격, S=정지/일꾼, D=디팟, B=건설처럼
-      // 알파벳은 전부 명령 단축키라서 WASD 를 카메라에 주면 명령을 누를 때마다 화면이 밀린다.
-      // 원작도 화면 이동은 방향키·미니맵·화면 가장자리다.
-      if (k.has('arrowleft')) dx -= 1;
-      if (k.has('arrowright')) dx += 1;
-      if (k.has('arrowup')) dy -= 1;
-      if (k.has('arrowdown')) dy += 1;
-      // 화면 가장자리 스크롤은 마우스 전용 — 터치에선 손을 뗀 뒤에도 마지막 좌표가 남아
-      // 화면이 혼자 계속 밀린다(미니맵으로 이동하면 된다).
-      if (mouseRef.current.inside && !dragRef.current && !touchRef.current) {
-        if (mouseRef.current.x < EDGE) dx -= 1;
-        else if (mouseRef.current.x > cw - EDGE) dx += 1;
-        if (mouseRef.current.y < EDGE) dy -= 1;
-        else if (mouseRef.current.y > ch - EDGE) dy += 1;
-      }
-      if (dx || dy) {
-        camRef.current.x += dx * CAM_SPEED * dt;
-        camRef.current.y += dy * CAM_SPEED * dt;
-        clampCam();
-      }
-
-      if (g.status === 'playing') {
-        g.update(dtMs, () => aiRef.current.update(g, 1 / 30));
-        if (g.notice) {
-          notify(g.notice);
-          g.notice = '';
+      if (!frozen || ctl.active) {
+        ctx.setTransform(canvas.width / view.vw, 0, 0, canvas.height / view.vh, 0, 0);
+        renderGame(ctx, g, { camera: view.cam, vw: view.vw, vh: view.vh, dragBox: ctl.dragBox, ghost: ctl.ghost, ping: ctl.ping });
+        if (now >= nextMap) {
+          nextMap = now + 100;
+          renderMinimap(mctx, g, view.cam, view.vw, view.vh, MINIMAP);
         }
       }
-
-      // 건물 배치 미리보기 위치
-      let ghost: Ghost | null = null;
-      if (placingRef.current) {
-        const s = BUILDINGS[placingRef.current];
-        const wx = camRef.current.x + mouseRef.current.x;
-        const wy = camRef.current.y + mouseRef.current.y;
-        const bx = Math.round(wx / TILE - s.w / 2);
-        const by = Math.round(wy / TILE - s.h / 2);
-        ghost = { type: placingRef.current, bx, by, ok: g.canPlace(placingRef.current, bx, by, PLAYER) };
+      // 시뮬레이션은 ref에서만 진행하고 HUD는 초당 8번 이하로 갱신한다.
+      const shouldFreeze = !ctl.active;
+      if ((ctl.active && now >= nextHud) || frozen !== shouldFreeze) {
+        nextHud = now + 125;
+        refresh();
       }
-
-      renderGame(ctx, g, { camera: camRef.current, vw: cw, vh: ch, dragBox: dragRef.current, ghost });
-
-      // 미니맵은 매 프레임 그리지 않는다 — 타일 64×64 를 칠하는 작업이라 60fps 로 돌리면
-      // 그것만으로 프레임을 깎아먹는다(10Hz 면 체감상 충분히 실시간이다).
-      mapAcc += dtMs;
-      if (mapAcc >= 100) {
-        mapAcc = 0;
-        const mm = minimapRef.current;
-        const mctx = mm?.getContext('2d');
-        if (mm && mctx) {
-          mctx.clearRect(0, 0, MINIMAP, MINIMAP);
-          renderMinimap(mctx, g, camRef.current, cw, ch, MINIMAP);
-        }
-      }
-
-      // HUD 는 8Hz 로만 갱신(매 프레임 setState 하면 그것만으로 프레임이 깎인다)
-      hudAcc += dtMs;
-      if (hudAcc >= 125) {
-        hudAcc = 0;
-        const p = g.players[PLAYER];
-        const n = noticeRef.current;
-        setHud({
-          minerals: Math.floor(p.minerals),
-          gas: Math.floor(p.gas),
-          supplyUsed: p.supplyUsed,
-          supplyMax: p.supplyMax,
-          elapsed: g.elapsed,
-          sel: summarize(g),
-          buildMenu: buildMenuRef.current,
-          placing: placingRef.current,
-          attackMode: attackModeRef.current,
-          notice: n && n.until > performance.now() ? n.text : null,
-          status: g.status,
-        });
+      frozen = shouldFreeze;
+    };
+    const loop = (now: number) => {
+      try {
+        frame(now);
+        raf = requestAnimationFrame(loop);
+      } catch (err) {
+        console.error('[s1] loop', err);
+        setLoopErr(err instanceof Error ? err.message : String(err));
       }
     };
     raf = requestAnimationFrame(loop);
-    return () => cancelAnimationFrame(raf);
-  }, [clampCam, notify]);
-
-  // ── 키보드 ──────────────────────────────────────────────────
-  useEffect(() => {
-    const cancelModes = () => {
-      placingRef.current = null;
-      attackModeRef.current = false;
-      setBuildMenu(false);
-    };
-    const down = (e: KeyboardEvent) => {
-      const g = gameRef.current;
-      if (!g) return;
-      const key = e.key.toLowerCase();
-      if (e.target instanceof HTMLInputElement) return;
-
-      // 부대 지정/선택
-      if (/^[1-9]$/.test(key)) {
-        if (e.ctrlKey || e.metaKey) {
-          groupsRef.current.set(key, [...g.selection]);
-          notify(`${key}번 부대 지정 (${g.selection.length})`);
-        } else {
-          const ids = (groupsRef.current.get(key) ?? []).filter((id) => g.byId.has(id));
-          if (ids.length) {
-            g.selection = ids;
-            const first = g.byId.get(ids[0]);
-            if (first) centerOn(first.x, first.y);
-          }
-        }
-        e.preventDefault();
-        return;
-      }
-
-      if (key.startsWith('arrow')) keysRef.current.add(key);
-      if (key === 'escape') {
-        cancelModes();
-        return;
-      }
-      // 건설 메뉴가 열려 있으면 알파벳은 건물 단축키로 쓴다
-      if (buildMenuRef.current) {
-        const t = BUILD_ORDER.find((b) => BUILDINGS[b].hotkey.toLowerCase() === key);
-        if (t) {
-          startPlacing(t);
-          e.preventDefault();
-          return;
-        }
-      }
-      if (key === 'b' && selectedWorkers(g).length > 0) {
-        setBuildMenu(true);
-        return;
-      }
-      // 선택한 건물에서 유닛 뽑기 단축키
-      const b = g.selection.map((id) => g.byId.get(id)).find((x) => x?.kind === 'building' && x.owner === PLAYER);
-      if (b) {
-        const prod = BUILDINGS[b.type]?.produces ?? [];
-        const t = prod.find((u) => UNITS[u].hotkey.toLowerCase() === key);
-        if (t) {
-          const err = g.train(b, t);
-          if (err) notify(err);
-          return;
-        }
-      }
-      if (key === 'a') attackModeRef.current = true;
-      if (key === 's') for (const u of ownSelectedUnits(g)) g.orderStop(u);
-      if (key === 'h') for (const u of ownSelectedUnits(g)) g.orderHold(u);
-    };
-    const up = (e: KeyboardEvent) => keysRef.current.delete(e.key.toLowerCase());
-    const blur = () => keysRef.current.clear();
-    window.addEventListener('keydown', down);
-    window.addEventListener('keyup', up);
-    window.addEventListener('blur', blur);
     return () => {
-      window.removeEventListener('keydown', down);
-      window.removeEventListener('keyup', up);
-      window.removeEventListener('blur', blur);
+      cancelAnimationFrame(raf);
+      unbind();
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [centerOn, notify]);
+  }, [ctl, practice]);
 
-  const startPlacing = (type: string) => {
-    const g = gameRef.current!;
-    if (selectedWorkers(g).length === 0) {
-      notify('일꾼을 먼저 선택하세요');
-      return;
-    }
-    const s = BUILDINGS[type];
-    if (!g.canAfford(PLAYER, s.costM, s.costG)) {
-      notify('자원이 부족합니다');
-      return;
-    }
-    if (s.requires && !g.hasBuilding(PLAYER, s.requires)) {
-      notify(`${BUILDINGS[s.requires].name}가 먼저 필요합니다`);
-      return;
-    }
-    placingRef.current = type;
-    attackModeRef.current = false;
+  if (loopErr) throw new Error(loopErr);
+  const { status } = ctl.g;
+  const over = status !== 'playing';
+  const pause = () => {
+    ctl.paused = !ctl.paused;
+    ctl.resetPointer();
+    refresh();
   };
-
-  // ── 마우스 ──────────────────────────────────────────────────
-  const toWorld = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    const r = e.currentTarget.getBoundingClientRect();
-    const sx = e.clientX - r.left;
-    const sy = e.clientY - r.top;
-    return { sx, sy, wx: camRef.current.x + sx, wy: camRef.current.y + sy };
-  };
-
-  const onPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    const g = gameRef.current;
-    if (!g || g.status !== 'playing') return;
-    const { sx, sy, wx, wy } = toWorld(e);
-    e.currentTarget.setPointerCapture(e.pointerId);
-    if (e.pointerType === 'touch') touchRef.current = true;
-
-    if (e.button === 2) {
-      // 우클릭 — 모드 취소가 최우선, 아니면 명령
-      if (placingRef.current || attackModeRef.current) {
-        placingRef.current = null;
-        attackModeRef.current = false;
-        setBuildMenu(false);
-        return;
-      }
-      const target = g.entityAt(wx, wy);
-      g.commandRight(g.selection, wx, wy, target);
-      return;
-    }
-    if (e.button !== 0) return;
-
-    if (placingRef.current) {
-      const type = placingRef.current;
-      const s = BUILDINGS[type];
-      const bx = Math.round(wx / TILE - s.w / 2);
-      const by = Math.round(wy / TILE - s.h / 2);
-      if (!g.canPlace(type, bx, by, PLAYER)) {
-        notify('그 자리에는 지을 수 없습니다');
-        return;
-      }
-      const workers = selectedWorkers(g);
-      if (workers.length === 0) {
-        notify('일꾼을 먼저 선택하세요');
-        return;
-      }
-      g.orderBuild(workers[0], type, bx, by);
-      if (!e.shiftKey) {
-        placingRef.current = null;
-        setBuildMenu(false);
-      }
-      return;
-    }
-
-    if (attackModeRef.current) {
-      const target = g.entityAt(wx, wy);
-      for (const u of ownSelectedUnits(g)) {
-        if (target && target.owner !== PLAYER && target.kind !== 'resource') g.orderAttack(u, target);
-        else g.orderMove(u, wx, wy, true);
-      }
-      attackModeRef.current = false;
-      return;
-    }
-
-    dragRef.current = { x1: sx, y1: sy, x2: sx, y2: sy };
-  };
-
-  const onPointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    const r = e.currentTarget.getBoundingClientRect();
-    mouseRef.current.x = e.clientX - r.left;
-    mouseRef.current.y = e.clientY - r.top;
-    mouseRef.current.inside = true;
-    if (dragRef.current) {
-      dragRef.current.x2 = mouseRef.current.x;
-      dragRef.current.y2 = mouseRef.current.y;
-    }
-  };
-
-  const onPointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    const g = gameRef.current;
-    const drag = dragRef.current;
-    dragRef.current = null;
-    if (!g || !drag || e.button !== 0) return;
-    const cam = camRef.current;
-    const w = Math.abs(drag.x2 - drag.x1);
-    const h = Math.abs(drag.y2 - drag.y1);
-    const add = e.shiftKey;
-
-    if (w < 5 && h < 5) {
-      const wx = cam.x + drag.x1;
-      const wy = cam.y + drag.y1;
-      const ent = g.entityAt(wx, wy);
-
-      // ⚠ 터치엔 우클릭이 없다 — 탭 하나로 선택과 명령을 겸해야 한다.
-      // 규칙: **내 유닛/건물을 탭하면 선택, 그 외(빈 땅·적·자원)를 탭하면 지금 선택한 것들에게
-      // 명령**. 데스크톱은 기존대로 좌클릭=선택 / 우클릭=명령을 그대로 쓴다.
-      if (touchRef.current) {
-        const mine = ent && ent.owner === PLAYER;
-        if (mine) {
-          g.selection = add ? [...new Set([...g.selection, ent.id])] : [ent.id];
-          return;
-        }
-        if (g.selection.length > 0) {
-          g.commandRight(g.selection, wx, wy, ent);
-          return;
-        }
-        g.selection = [];
-        return;
-      }
-
-      // 클릭 한 번 — 더블클릭이면 화면 안의 같은 종류를 전부 잡는다(원작 감각)
-      if (!ent) {
-        if (!add) g.selection = [];
-        return;
-      }
-      const now = performance.now();
-      const isDouble = now - lastClickRef.current.t < 320 && lastClickRef.current.id === ent.id;
-      lastClickRef.current = { t: now, id: ent.id };
-      if (isDouble && ent.owner === PLAYER && ent.kind === 'unit') {
-        const c = e.currentTarget;
-        g.selection = g.entities
-          .filter(
-            (x) =>
-              x.owner === PLAYER &&
-              x.type === ent.type &&
-              x.x >= cam.x &&
-              x.x <= cam.x + c.clientWidth &&
-              x.y >= cam.y &&
-              x.y <= cam.y + c.clientHeight,
-          )
-          .map((x) => x.id);
-        return;
-      }
-      g.selection = add ? [...new Set([...g.selection, ent.id])] : [ent.id];
-      return;
-    }
-
-    const x1 = cam.x + Math.min(drag.x1, drag.x2);
-    const y1 = cam.y + Math.min(drag.y1, drag.y2);
-    const x2 = cam.x + Math.max(drag.x1, drag.x2);
-    const y2 = cam.y + Math.max(drag.y1, drag.y2);
-    // 상자 안에 내 유닛이 하나라도 있으면 유닛만 잡는다(건물이 섞여 잡히면 명령이 꼬인다)
-    const inBox = g.entities.filter((x) => x.x >= x1 && x.x <= x2 && x.y >= y1 && x.y <= y2);
-    let picked = inBox.filter((x) => x.owner === PLAYER && x.kind === 'unit');
-    if (picked.length === 0) picked = inBox.filter((x) => x.owner === PLAYER && x.kind === 'building').slice(0, 1);
-    const ids = picked.map((x) => x.id);
-    g.selection = add ? [...new Set([...g.selection, ...ids])] : ids;
-  };
-
-  // ── 미니맵 ──────────────────────────────────────────────────
-  const minimapJump = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    const r = e.currentTarget.getBoundingClientRect();
-    const fx = (e.clientX - r.left) / r.width;
-    const fy = (e.clientY - r.top) / r.height;
-    centerOn(fx * WORLD_W, fy * WORLD_H);
-  };
-
-  const onCommand = (cmd: 'attackMove' | 'stop' | 'hold' | 'buildMenu' | 'cancel') => {
-    const g = gameRef.current!;
-    if (cmd === 'attackMove') attackModeRef.current = true;
-    else if (cmd === 'stop') for (const u of ownSelectedUnits(g)) g.orderStop(u);
-    else if (cmd === 'hold') for (const u of ownSelectedUnits(g)) g.orderHold(u);
-    else if (cmd === 'buildMenu') setBuildMenu(true);
-    else {
-      placingRef.current = null;
-      attackModeRef.current = false;
-      setBuildMenu(false);
-    }
-  };
-
-  const onTrain = (type: string) => {
-    const g = gameRef.current!;
-    const b = g.selection.map((id) => g.byId.get(id)).find((x) => x?.kind === 'building' && x.owner === PLAYER);
-    if (!b) return;
-    const err = g.train(b, type);
-    if (err) notify(err);
-  };
-  const onCancelTrain = (i: number) => {
-    const g = gameRef.current!;
-    const b = g.selection.map((id) => g.byId.get(id)).find((x) => x?.kind === 'building' && x.owner === PLAYER);
-    if (b) g.cancelTrain(b, i);
-  };
-
-  const over = hud.status !== 'playing';
-
-  if (loopErr) {
-    return (
-      <div className="flex min-h-screen flex-col items-center justify-center gap-3 bg-bg px-6 text-center text-text">
-        <p className="text-lg font-bold text-down">게임이 중단됐습니다</p>
-        <p className="max-w-md break-words rounded-lg bg-panel px-3 py-2 font-mono text-[11px] text-muted">{loopErr}</p>
-        <button
-          onClick={() => location.reload()}
-          className="rounded-lg bg-accent px-5 py-2.5 text-sm font-bold text-black hover:brightness-110"
-        >
-          새로고침
-        </button>
-      </div>
-    );
-  }
-
   return (
-    // ⚠ 높이는 100dvh(주소창을 뺀 실제 보이는 높이) — 모바일에서 100vh 는 주소창 영역을 포함해
-    // 스크롤이 생기고, 그 스크롤이 주소창을 접었다 폈다 하며 뷰포트 높이를 계속 바꾼다.
-    // 지원 안 하는 브라우저는 인라인 값이 무시되고 h-screen(100vh)으로 폴백된다.
-    <div
-      ref={wrapRef}
-      data-game="rts" className="arcade rts-match flex h-screen select-none flex-col overflow-hidden bg-bg text-text"
-      style={{ height: '100dvh', overscrollBehavior: 'none' }}
-    >
-      <div className="relative min-h-0 flex-1">
-        <canvas
-          ref={canvasRef}
-          className="h-full w-full cursor-crosshair"
-          // 터치 제스처(스크롤·핀치줌·더블탭 확대)를 브라우저가 가져가지 않게 한다 —
-          // 이게 없으면 드래그 선택이 페이지 스크롤로 먹히고 주소창이 계속 움직인다.
-          style={{ touchAction: 'none' }}
-          onPointerDown={onPointerDown}
-          onPointerMove={onPointerMove}
-          onPointerUp={onPointerUp}
-          onPointerLeave={() => {
-            mouseRef.current.inside = false;
-          }}
-          onContextMenu={(e) => e.preventDefault()}
-        />
-        {!over && <button type="button" className="rts-back" aria-label="메뉴로 돌아가기" onClick={() => {
-          if (window.confirm('진행 중인 전투를 끝내고 메뉴로 돌아갈까요?')) onExit(null);
-        }}><ArrowLeft size={20} /></button>}
-        <Hud
-          minerals={hud.minerals}
-          gas={hud.gas}
-          supplyUsed={hud.supplyUsed}
-          supplyMax={hud.supplyMax}
-          elapsed={hud.elapsed}
-          sel={hud.sel}
-          buildMenu={buildMenu}
-          placing={hud.placing}
-          attackMode={hud.attackMode}
-          notice={hud.notice}
-          minimapRef={minimapRef}
-          minimapSize={MINIMAP}
-          onMinimapDown={(e) => {
-            minimapDragRef.current = true;
-            minimapJump(e);
-          }}
-          onMinimapMove={(e) => {
-            if (minimapDragRef.current) minimapJump(e);
-          }}
-          onMinimapUp={() => {
-            minimapDragRef.current = false;
-          }}
-          onCommand={onCommand}
-          onBuild={startPlacing}
-          onTrain={onTrain}
-          onCancelTrain={onCancelTrain}
-        />
-
-        {over && (
-          <div className="absolute inset-0 z-20 flex flex-col items-center justify-center gap-4 bg-black/70">
-            <p className={'text-4xl font-extrabold ' + (hud.status === 'won' ? 'text-up' : 'text-down')}>
-              {hud.status === 'won' ? '승리' : '패배'}
-            </p>
-            <p className="text-xs text-white/70">
-              경과 {Math.floor(hud.elapsed / 60)}분 {Math.floor(hud.elapsed % 60)}초
-            </p>
-            <div className="flex gap-2">
-              <button
-                onClick={onRestart}
-                className="rounded-lg bg-accent px-5 py-2.5 text-sm font-bold text-black hover:brightness-110"
-              >
-                다시 하기
-              </button>
-              <button
-                onClick={() => onExit(hud.status === 'won' ? 'won' : 'lost')}
-                className="rounded-lg bg-panel2 px-5 py-2.5 text-sm font-bold text-text hover:brightness-110"
-              >
-                메뉴로
-              </button>
-            </div>
-          </div>
-        )}
+    <div className="arcade rts-match h-screen" data-game="rts" style={{ height: '100dvh' }}>
+      <div className="rts-field">
+        <canvas ref={canvasRef} aria-label="전장" style={{ cursor: ctl.hand ? 'grab' : ctl.prompt ? 'crosshair' : 'default' }} />
       </div>
+      <Hud ctl={ctl} minimapRef={minimapRef} minimapSize={MINIMAP} onPause={pause} refresh={refresh} />
+      {(over || ctl.paused) && (
+        <div className="rts-overlay">
+          <section role="dialog" aria-modal="true" aria-label="전투 메뉴">
+            <h2>{over ? (status === 'won' ? '승리' : '패배') : '일시정지'}</h2>
+            <p>{practice ? '연습' : '일반'} 대전 · {Math.floor(ctl.g.elapsed / 60)}분 {Math.floor(ctl.g.elapsed % 60)}초</p>
+            {!over && <>
+              <div className="rts-settings">
+                {([['게임 속도', 'speed', [.65, 1, 1.5, 2]], ['화면 이동', 'edgeSpeed', [.5, 1, 1.5, 2]]] as const).map(([label, key, choices]) =>
+                  <div key={key}><span>{label}</span>{choices.map(n =>
+                    <button key={n} aria-pressed={ctl[key] === n} onClick={() => { ctl[key] = n; refresh(); }}>{n}×</button>
+                  )}</div>)}
+                <div><span>가장자리 이동</span>
+                  <button aria-pressed={ctl.edge} onClick={() => { ctl.edge = !ctl.edge; refresh(); }}>{ctl.edge ? '켜짐' : '꺼짐'}</button>
+                  {document.fullscreenEnabled && <button onClick={() => {
+                    const op = document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen();
+                    void op.catch(() => ctl.notify('전체 화면을 사용할 수 없습니다', true));
+                  }}>전체 화면</button>}
+                </div>
+              </div>
+              <details><summary>조작법과 단축키</summary><Guide mode={matchMedia('(pointer:coarse)').matches ? 'touch' : 'keys'} /></details>
+            </>}
+            <div className="rts-continue">
+              <button className="arc-cta" onClick={() => over ? onRestart(status) : pause()}>{over ? '다시 하기' : '계속하기'}</button>
+              <button onClick={() => {
+                if (over || window.confirm('진행 중인 전투를 끝내고 메뉴로 돌아갈까요?')) onExit(over ? status : null);
+              }}>메뉴로</button>
+            </div>
+          </section>
+        </div>
+      )}
     </div>
   );
-}
-
-// ── 선택 요약(HUD 용) ─────────────────────────────────────────
-function ownSelectedUnits(g: Game): Entity[] {
-  return g.selection
-    .map((id) => g.byId.get(id))
-    .filter((e): e is Entity => !!e && e.kind === 'unit' && e.owner === PLAYER);
-}
-function selectedWorkers(g: Game): Entity[] {
-  return ownSelectedUnits(g).filter((u) => UNITS[u.type]?.isWorker);
-}
-function summarize(g: Game): HudSel {
-  const ents = g.selection.map((id) => g.byId.get(id)).filter((e): e is Entity => !!e);
-  const counts = new Map<string, number>();
-  for (const e of ents) counts.set(e.type, (counts.get(e.type) ?? 0) + 1);
-  const first = ents[0] ?? null;
-  return {
-    ids: ents.map((e) => e.id),
-    groups: [...counts.entries()].map(([type, count]) => ({ type, count })),
-    primary: first
-      ? {
-          id: first.id,
-          type: first.type,
-          kind: first.kind,
-          owner: first.owner,
-          hp: first.hp,
-          maxHp: first.maxHp,
-          queue: first.queue.map((q) => ({ type: q.type, progress: 1 - q.left / q.total })),
-          rally: !!first.rally,
-        }
-      : null,
-    hasWorker: ents.some((e) => e.owner === PLAYER && UNITS[e.type]?.isWorker),
-    ownUnits: ents.some((e) => e.owner === PLAYER && e.kind === 'unit'),
-  };
 }

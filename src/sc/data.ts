@@ -152,7 +152,7 @@ export const BUILDINGS: Record<string, BuildingSpec> = {
     h: 2,
     sight: 6 * TILE,
     supply: 8,
-    hotkey: 'D',
+    hotkey: 'S',
     desc: '인구를 8 늘린다. 인구가 막히면 유닛을 못 뽑는다.',
   },
   barracks: {
@@ -202,7 +202,10 @@ export const BUILDINGS: Record<string, BuildingSpec> = {
 };
 
 /** 일꾼이 지을 수 있는 건물 목록(커맨드 카드 순서) */
-export const BUILD_ORDER = ['depot', 'barracks', 'refinery', 'factory', 'cc'];
+export const BASIC = ['cc', 'depot', 'refinery', 'barracks'];
+export const ADVANCED = ['factory'];
+export const SIEGE = { range: TILE * 10, minimum: TILE * 2, dmg: 48, cooldown: 2.2, splash: 42 };
+export const REPAIR_RATE = 24; // 초당 체력, 전체 체력 수리 비용은 생산 비용의 1/4
 
 export const isUnit = (type: string) => type in UNITS;
 export const isBuilding = (type: string) => type in BUILDINGS;

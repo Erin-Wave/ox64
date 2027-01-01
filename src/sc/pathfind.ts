@@ -50,8 +50,9 @@ class MinHeap {
 }
 
 // 매번 새 배열을 만들지 않도록 모듈 스코프에 재사용 버퍼를 둔다(탐색마다 stamp 로 무효화).
-const gScore = new Float32Array(MAP_W * MAP_H);
+const gScore = new Float64Array(MAP_W * MAP_H);
 const cameFrom = new Int32Array(MAP_W * MAP_H);
+const closed = new Int32Array(MAP_W * MAP_H);
 const seen = new Int32Array(MAP_W * MAP_H);
 let stamp = 0;
 
@@ -60,27 +61,32 @@ const DIRS: [number, number, number][] = [
   [-1, 0, 1],
   [0, 1, 1],
   [0, -1, 1],
-  [1, 1, 1.414],
-  [1, -1, 1.414],
-  [-1, 1, 1.414],
-  [-1, -1, 1.414],
+  [1, 1, Math.SQRT2],
+  [1, -1, Math.SQRT2],
+  [-1, 1, Math.SQRT2],
+  [-1, -1, Math.SQRT2],
 ];
 
 /**
  * blocked: 1이면 못 지나가는 타일. goal 타일이 막혀 있으면(건물/자원을 목표로 찍은 경우)
  * 그 근처에서 가장 가까운 통과 가능한 타일로 목표를 옮긴다 — 안 그러면 A* 가 항상 실패한다.
  */
-export function findPath(blocked: Uint8Array, sx: number, sy: number, gx: number, gy: number): Vec[] {
+export function findPath(blocked: Uint8Array, sx: number, sy: number, gx: number, gy: number, reach = 0): Vec[] {
   let stx = Math.floor(sx / TILE);
   let sty = Math.floor(sy / TILE);
   let gtx = Math.floor(gx / TILE);
   let gty = Math.floor(gy / TILE);
   if (!inBounds(stx, sty) || !inBounds(gtx, gty)) return [];
-  if (blocked[IDX(gtx, gty)]) {
+  // 자원과 건물 중심은 막힌 타일이다. 실제로 닿을 수 있는 외곽까지 탐색한다.
+  const withinReach = (x: number, y: number) =>
+    reach > 0 && Math.hypot((x + 0.5) * TILE - gx, (y + 0.5) * TILE - gy) <= reach;
+  if (reach === 0 && blocked[IDX(gtx, gty)]) {
     const near = nearestOpen(blocked, gtx, gty);
     if (!near) return [];
     gtx = near.x;
     gty = near.y;
+    gx = (gtx + .5) * TILE;
+    gy = (gty + .5) * TILE;
   }
   // 출발 타일이 막혀 있는 경우(건물에 끼임 등)도 가장 가까운 빈 칸에서 시작한다.
   if (blocked[IDX(stx, sty)]) {
@@ -90,11 +96,12 @@ export function findPath(blocked: Uint8Array, sx: number, sy: number, gx: number
       sty = near.y;
     }
   }
+  if (withinReach(stx, sty)) return [{ x: (stx + .5) * TILE, y: (sty + .5) * TILE }];
   if (stx === gtx && sty === gty) return [{ x: gx, y: gy }];
 
   stamp++;
   const start = IDX(stx, sty);
-  const goal = IDX(gtx, gty);
+  let goal = IDX(gtx, gty);
   const heap = new MinHeap();
   gScore[start] = 0;
   cameFrom[start] = -1;
@@ -102,23 +109,32 @@ export function findPath(blocked: Uint8Array, sx: number, sy: number, gx: number
   heap.push(start, 0);
 
   let found = false;
-  let expanded = 0;
+  let closest = start;
+  let best = Infinity;
   while (heap.size > 0) {
     const cur = heap.pop();
-    if (cur === goal) {
+    // 비용이 더 낮은 경로로 갱신하기 전의 힙 항목은 다시 확장하지 않는다.
+    // 한 탐색에서 타일 하나는 한 번만 처리하므로 최대 MAP_W × MAP_H번이다.
+    if (closed[cur] === stamp) continue;
+    closed[cur] = stamp;
+    if (cur === goal || withinReach(cur % MAP_W, (cur / MAP_W) | 0)) {
+      goal = cur;
       found = true;
       break;
     }
-    // 안전장치 — 도달 불가능한 목표(섬 등)에 프레임을 통째로 쓰지 않게 한다.
-    if (++expanded > 6000) break;
     const cx = cur % MAP_W;
     const cy = (cur / MAP_W) | 0;
+    const distance = (cx - gtx) ** 2 + (cy - gty) ** 2;
+    if (distance < best) {
+      closest = cur;
+      best = distance;
+    }
     for (const [dx, dy, cost] of DIRS) {
       const nx = cx + dx;
       const ny = cy + dy;
       if (!inBounds(nx, ny)) continue;
       const ni = IDX(nx, ny);
-      if (blocked[ni]) continue;
+      if (blocked[ni] || closed[ni] === stamp) continue;
       // 대각선으로 모서리를 뚫고 지나가지 않게 — 양옆 중 하나라도 막혀 있으면 금지
       if (dx !== 0 && dy !== 0 && (blocked[IDX(cx + dx, cy)] || blocked[IDX(cx, cy + dy)])) continue;
       const ng = gScore[cur] + cost;
@@ -130,7 +146,11 @@ export function findPath(blocked: Uint8Array, sx: number, sy: number, gx: number
       heap.push(ni, ng + h);
     }
   }
-  if (!found) return [];
+  if (!found) {
+    // 일반 이동·공격 이동은 고립된 칸을 찍어도 접근 가능한 곳까지 전진한다.
+    if (reach || closest === start) return [];
+    goal = closest;
+  }
 
   const rev: Vec[] = [];
   for (let n = goal; n !== -1; n = cameFrom[n]) {
@@ -140,14 +160,15 @@ export function findPath(blocked: Uint8Array, sx: number, sy: number, gx: number
     if (n === start) break;
   }
   rev.reverse();
-  rev.shift(); // 현재 서 있는 칸은 빼고
-  if (rev.length) rev[rev.length - 1] = { x: gx, y: gy }; // 마지막은 정확한 목표 지점으로
+  // 평활화의 첫 직선도 실제 출발 지점에서부터 충돌을 검사한다.
+  rev[0] = { x: sx, y: sy };
+  if (rev.length && goal === IDX(gtx, gty)) rev[rev.length - 1] = { x: gx, y: gy }; // 마지막은 정확한 목표 지점으로
   return smooth(blocked, rev);
 }
 
 /** 타일 격자를 그대로 따라가면 계단처럼 꺾이므로, 직선으로 갈 수 있는 구간은 중간점을 버린다. */
 function smooth(blocked: Uint8Array, path: Vec[]): Vec[] {
-  if (path.length <= 2) return path;
+  if (path.length <= 2) return path.slice(1);
   const out: Vec[] = [];
   let anchor = 0;
   for (let i = 2; i < path.length; i++) {
@@ -161,12 +182,22 @@ function smooth(blocked: Uint8Array, path: Vec[]): Vec[] {
 }
 
 function lineOpen(blocked: Uint8Array, a: Vec, b: Vec): boolean {
-  const steps = Math.ceil(Math.hypot(b.x - a.x, b.y - a.y) / (TILE / 2));
-  for (let i = 1; i < steps; i++) {
-    const t = i / steps;
-    const tx = Math.floor((a.x + (b.x - a.x) * t) / TILE);
-    const ty = Math.floor((a.y + (b.y - a.y) * t) / TILE);
-    if (!inBounds(tx, ty) || blocked[IDX(tx, ty)]) return false;
+  // 선분이 지나는 모든 타일 경계를 검사한다. 대각선 모서리도 A*와 같은 규칙을 쓴다.
+  let x = Math.floor(a.x / TILE), y = Math.floor(a.y / TILE);
+  const endX = Math.floor(b.x / TILE), endY = Math.floor(b.y / TILE);
+  const dx = b.x - a.x, dy = b.y - a.y;
+  const sx = Math.sign(dx), sy = Math.sign(dy);
+  const free = (tx: number, ty: number) => inBounds(tx, ty) && !blocked[IDX(tx, ty)];
+  while (x !== endX || y !== endY) {
+    const tx = x === endX ? Infinity : ((x + (sx > 0 ? 1 : 0)) * TILE - a.x) / dx;
+    const ty = y === endY ? Infinity : ((y + (sy > 0 ? 1 : 0)) * TILE - a.y) / dy;
+    if (Math.abs(tx - ty) < 1e-9) {
+      if (!free(x + sx, y) || !free(x, y + sy)) return false;
+      x += sx;
+      y += sy;
+    } else if (tx < ty) x += sx;
+    else y += sy;
+    if (!free(x, y)) return false;
   }
   return true;
 }

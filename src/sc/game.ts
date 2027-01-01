@@ -18,11 +18,12 @@ import {
   TILE,
   type Entity,
   type GameStatus,
+  type Order,
   type PlayerState,
   type Tracer,
   type Vec,
 } from './types';
-import { BUILDINGS, UNITS, type BuildingSpec } from './data';
+import { BUILDINGS, REPAIR_RATE, SIEGE, UNITS, type BuildingSpec } from './data';
 import { GameMap, footprintOf, tileCenter } from './map';
 import { findPath } from './pathfind';
 
@@ -42,6 +43,15 @@ export class Game {
   elapsed = 0;
   /** 마지막으로 "일꾼이 자원을 반납한" 등 UI 로 알릴 만한 사건 */
   notice = '';
+  lastAlert: (Vec & { time: number; danger: boolean }) | null = null;
+  private attackedAt = -10;
+
+  private alert(e: Entity, message: string, danger = false) {
+    if (!danger && this.elapsed - this.attackedAt < 4) return;
+    this.lastAlert = { x: e.x, y: e.y, time: this.elapsed, danger };
+    this.notice = message;
+  }
+
   private fogTimer = 0;
   private acc = 0;
 
@@ -58,10 +68,12 @@ export class Game {
       const b = this.map.bases[owner];
       const cc = this.spawnBuilding('cc', owner, b.bx, b.by, true);
       // 시작 일꾼 — 커맨드 센터 아래쪽에 부채꼴로 배치하고 곧장 가까운 미네랄로 보낸다.
+      const minerals = this.entities.filter(e => e.type === 'mineral' && Math.hypot(e.x - cc.x, e.y - cc.y) < TILE * 6)
+        .sort((a, b) => a.x - b.x);
       for (let i = 0; i < 6; i++) {
         const ang = (Math.PI * (i + 0.5)) / 6 + (owner === PLAYER ? 0 : Math.PI);
         const u = this.spawnUnit('scv', owner, cc.x + Math.cos(ang) * 70, cc.y + Math.sin(ang) * 70);
-        const m = this.nearestResource(u, 'mineral');
+        const m = minerals[owner === PLAYER ? 6 - i : i + 1] ?? this.nearestResource(u, 'mineral');
         if (m) this.orderGather(u, m);
       }
     }
@@ -83,6 +95,7 @@ export class Game {
       maxHp: 1,
       radius: 10,
       order: { kind: 'idle' },
+      pending: [],
       path: [],
       cooldown: 0,
       carrying: 0,
@@ -159,7 +172,7 @@ export class Game {
         if (e.type !== 'mineral' || e.amount <= 0) continue;
       } else {
         // 가스는 "완성된 내 리파이너리"에서만 캘 수 있다
-        if (e.type !== 'refinery' || e.owner !== u.owner || e.progress < 1) continue;
+        if (e.type !== 'refinery' || !this.harvestable(u, e)) continue;
       }
       const d = Math.hypot(e.x - u.x, e.y - u.y);
       if (d < bd) {
@@ -185,41 +198,123 @@ export class Game {
   }
 
   // ── 명령 ────────────────────────────────────────────────────
-  private repath(u: Entity, tx: number, ty: number) {
-    u.path = findPath(this.map.blocked, u.x, u.y, tx, ty);
+  private repath(u: Entity, tx: number, ty: number, reach = 0) {
+    u.path = findPath(this.map.blocked, u.x, u.y, tx, ty, reach);
     u.stuck = 0;
   }
+
+  /** Shift 예약은 대상 ID와 좌표만 저장하고 차례가 왔을 때 현재 지형에서 길을 찾는다. */
+  issue(u: Entity, order: Order, append = false) {
+    if (u.kind !== 'unit' || !this.byId.has(u.id)) return;
+    if (u.sieged && !['attack', 'idle', 'hold'].includes(order.kind)) return;
+    if (append && !['idle', 'hold'].includes(u.order.kind)) {
+      if (u.pending.length < 8) u.pending.push(order);
+      else if (u.owner === PLAYER) this.notice = '예약 명령은 최대 8개입니다';
+      return;
+    }
+    u.pending.length = 0;
+    this.startOrder(u, order);
+  }
+
+  private startOrder(u: Entity, o: Order) {
+    const target = o.target ? this.byId.get(o.target) : undefined;
+    u.path = [];
+    u.mineTimer = 0;
+    u.order = o;
+    if ((o.target && !target) || (u.sieged && !['attack', 'idle', 'hold'].includes(o.kind))) {
+      u.order = { kind: 'idle' };
+      return;
+    }
+    if (o.kind === 'patrol') o.origin = { x: u.x, y: u.y };
+    if (o.kind === 'gather' && target) {
+      u.homeResource = target.id;
+      // 건설 도중 들고 있던 자원을 새 채집물로 덮어쓰지 않는다.
+      if (u.carrying && this.returnCargo(u)) return;
+    }
+    if (target && !u.sieged) {
+      this.repath(u, target.x, target.y, target.radius + u.radius + 4);
+    } else if (o.x != null && o.y != null) {
+      const radius = o.buildType ? Math.max(BUILDINGS[o.buildType].w, BUILDINGS[o.buildType].h) * TILE / 2 + u.radius + 6 : 0;
+      this.repath(u, o.x, o.y, radius);
+    }
+  }
+
   orderMove(u: Entity, x: number, y: number, attackMove = false) {
-    u.order = { kind: attackMove ? 'attackMove' : 'move', x, y };
-    u.carryType = u.carrying > 0 ? u.carryType : null;
-    this.repath(u, x, y);
+    this.issue(u, { kind: attackMove ? 'attackMove' : 'move', x, y });
   }
   orderAttack(u: Entity, target: Entity) {
-    u.order = { kind: 'attack', target: target.id };
-    this.repath(u, target.x, target.y);
+    this.issue(u, { kind: 'attack', target: target.id });
   }
   orderStop(u: Entity) {
-    u.order = { kind: 'idle' };
-    u.path = [];
+    this.issue(u, { kind: 'idle' });
   }
   orderHold(u: Entity) {
-    u.order = { kind: 'hold' };
-    u.path = [];
+    this.issue(u, { kind: 'hold' });
   }
   orderGather(u: Entity, res: Entity) {
-    if (!UNITS[u.type]?.isWorker) return;
-    u.order = { kind: 'gather', target: res.id };
-    u.homeResource = res.id;
-    this.repath(u, res.x, res.y);
+    if (UNITS[u.type]?.isWorker && this.harvestable(u, res)) this.issue(u, { kind: 'gather', target: res.id });
   }
-  /** 일꾼에게 "여기에 이 건물을 지어라" — 자리까지 걸어간 뒤 착공한다. */
-  orderBuild(u: Entity, type: string, bx: number, by: number): boolean {
-    const s = BUILDINGS[type];
-    if (!s || !UNITS[u.type]?.isWorker) return false;
-    const c = tileCenter(bx, by, s.w, s.h);
-    u.order = { kind: 'build', buildType: type, bx, by, x: c.x, y: c.y };
-    this.repath(u, c.x, c.y);
+  harvestable(u: Entity, res: Entity) {
+    return (res.type === 'mineral' && res.amount > 0) ||
+      (res.type === 'refinery' && res.owner === u.owner && res.progress === 1 &&
+        (this.byId.get(res.geyser ?? -1)?.amount ?? 0) > 0);
+  }
+  returnCargo(u: Entity) {
+    const drop = this.nearestDropoff(u);
+    if (!u.carrying || !drop) return false;
+    u.order = { kind: 'return', target: drop.id };
+    this.repath(u, drop.x, drop.y, drop.radius + u.radius + 4);
     return true;
+  }
+
+  unfinished(owner: number, type: string, bx: number, by: number) {
+    const s = BUILDINGS[type];
+    const c = tileCenter(bx, by, s.w, s.h);
+    return this.entities.find(e => e.owner === owner && e.type === type && e.progress < 1 && e.x === c.x && e.y === c.y);
+  }
+
+  builder(site: Entity) {
+    return this.entities.find(u => u.order.kind === 'build' && u.order.target === site.id);
+  }
+
+  orderBuild(u: Entity, type: string, bx: number, by: number, append = false): boolean {
+    const s = BUILDINGS[type];
+    if (!s || !UNITS[u.type]?.isWorker || !this.byId.has(u.id)) return false;
+    const site = this.unfinished(u.owner, type, bx, by);
+    if (!site && !this.canPlace(type, bx, by, u.owner)) return false;
+    const c = tileCenter(bx, by, s.w, s.h);
+    this.issue(u, { kind: 'build', buildType: type, bx, by, ...c, target: site?.id }, append);
+    return true;
+  }
+
+  /** 건물 취소는 착공 후에만 75% 환불한다. 칸과 간헐천을 같은 입력 안에서 해제한다. */
+  cancelConstruction(site: Entity) {
+    if (site.kind !== 'building' || site.progress >= 1 || site.hp <= 0 || !this.byId.has(site.id)) return false;
+    const p = this.players[site.owner];
+    const s = BUILDINGS[site.type];
+    p.minerals += Math.floor(s.costM * 0.75);
+    p.gas += Math.floor(s.costG * 0.75);
+    let freed: Entity | undefined;
+    for (const u of this.entities) {
+      if (u.order.kind === 'build' && u.order.target === site.id) {
+        this.orderStop(u);
+        freed = u;
+      }
+      if (u.pending.length) u.pending = u.pending.filter(o => o.target !== site.id);
+    }
+    this.remove(site, this.entities.indexOf(site));
+    this.map.rebuildBlocked(this.entities);
+    if (this.selection.includes(site.id)) this.selection = freed ? [freed.id] : [];
+    return true;
+  }
+
+  private remove(e: Entity, index: number) {
+    if (e.geyser) {
+      const gas = this.byId.get(e.geyser);
+      if (gas?.refinery === e.id) gas.refinery = undefined;
+    }
+    this.byId.delete(e.id);
+    this.entities.splice(index, 1);
   }
 
   /** 건물 배치가 가능한 자리인지 — 지형/다른 건물/자원과 겹치면 안 된다.
@@ -228,13 +323,11 @@ export class Game {
     const s = BUILDINGS[type];
     if (!s) return false;
     if (s.onGeyser) {
-      const g = this.entities.find((e) => e.type === 'geyser' && !e.refinery);
-      const target = this.entities.find((e) => {
-        if (e.type !== 'geyser' || e.refinery) return false;
-        const f = footprintOf(e);
-        return f && f.bx === bx && f.by === by;
+      return this.entities.some(e => {
+        if (e.type !== 'geyser' || e.refinery || !e.amount || (owner === PLAYER && !this.map.isExplored(e.x, e.y))) return false;
+        const f = footprintOf(e)!;
+        return f.bx === bx && f.by === by;
       });
-      return !!g && !!target;
     }
     for (let ty = by; ty < by + s.h; ty++) {
       for (let tx = bx; tx < bx + s.w; tx++) {
@@ -264,7 +357,8 @@ export class Game {
     if (b.queue.length >= 5) return '생산 대기열이 가득 찼습니다';
     if (s.requires && !this.hasBuilding(b.owner, s.requires)) return `${BUILDINGS[s.requires].name}가 필요합니다`;
     const p = this.players[b.owner];
-    if (p.supplyUsed + s.supply > p.supplyMax) return '인구가 부족합니다 (서플라이 디팟을 지으세요)';
+    const reserved = this.buildingsOf(b.owner).reduce((sum, e) => sum + (e.queue.length ? UNITS[e.queue[0].type].supply : 0), 0);
+    if (!b.queue.length && p.supplyUsed + reserved + s.supply > p.supplyMax) return '인구가 부족합니다 (서플라이 디팟을 지으세요)';
     if (!this.canAfford(b.owner, s.costM, s.costG)) return '자원이 부족합니다';
     this.pay(b.owner, s.costM, s.costG);
     b.queue.push({ type, left: s.buildTime, total: s.buildTime });
@@ -307,12 +401,7 @@ export class Game {
       if (!dead) continue;
       if (e.kind === 'building') removedBuilding = true;
       if (e.kind === 'resource') removedBuilding = true;
-      if (e.type === 'refinery' && e.geyser) {
-        const g = this.byId.get(e.geyser);
-        if (g) g.refinery = undefined;
-      }
-      this.byId.delete(e.id);
-      this.entities.splice(i, 1);
+      this.remove(e, i);
     }
     if (removedBuilding) this.map.rebuildBlocked(this.entities);
     this.selection = this.selection.filter((id) => this.byId.has(id));
@@ -346,8 +435,8 @@ export class Game {
   }
 
   private checkEnd() {
-    const pAlive = this.entities.some((e) => e.owner === PLAYER && (e.kind === 'building' || e.kind === 'unit'));
-    const eAlive = this.entities.some((e) => e.owner === ENEMY && (e.kind === 'building' || e.kind === 'unit'));
+    const pAlive = this.entities.some(e => e.owner === PLAYER && e.kind === 'building');
+    const eAlive = this.entities.some(e => e.owner === ENEMY && e.kind === 'building');
     if (!eAlive) this.status = 'won';
     else if (!pAlive) this.status = 'lost';
   }
@@ -357,17 +446,21 @@ export class Game {
     if (b.progress < 1) return; // 건설은 일꾼이 진행시킨다(tickUnit 의 build 처리)
     const item = b.queue[0];
     if (!item) return;
+    const p = this.players[b.owner];
+    if (p.supplyUsed + UNITS[item.type].supply > p.supplyMax) return;
     item.left -= TICK_S;
     if (item.left > 0) return;
     b.queue.shift();
+    p.supplyUsed += UNITS[item.type].supply;
     const s = BUILDINGS[b.type];
     // 건물 아래쪽(랠리 방향)으로 살짝 밀어 내보낸다 — 건물 위에 겹쳐 나오면 끼어 보인다.
     const out = this.freeSpotNear(b.x, b.y + ((s?.h ?? 2) * TILE) / 2 + 18);
     const u = this.spawnUnit(item.type, b.owner, out.x, out.y);
+    if (u.owner === PLAYER) this.alert(u, UNITS[item.type].name + ' 생산 완료');
     if (b.rally) {
       // 랠리가 자원이면 바로 채집을 시킨다(원작에서 미네랄에 랠리 찍는 감각)
       const res = this.entities.find(
-        (e) => e.kind === 'resource' && Math.hypot(e.x - b.rally!.x, e.y - b.rally!.y) < e.radius + 6,
+        (e) => this.harvestable(u, e) && Math.hypot(e.x - b.rally!.x, e.y - b.rally!.y) < e.radius + 6,
       );
       if (res && UNITS[u.type]?.isWorker) this.orderGather(u, res);
       else this.orderMove(u, b.rally.x, b.rally.y);
@@ -383,7 +476,8 @@ export class Game {
         const ang = (a / 8) * Math.PI * 2;
         const nx = x + Math.cos(ang) * r * TILE;
         const ny = y + Math.sin(ang) * r * TILE;
-        if (!this.map.isBlockedTile(Math.floor(nx / TILE), Math.floor(ny / TILE))) return { x: nx, y: ny };
+        if (!this.map.isBlockedTile(Math.floor(nx / TILE), Math.floor(ny / TILE)) &&
+          !this.entities.some(e => e.kind === 'unit' && Math.hypot(e.x - nx, e.y - ny) < e.radius + 7)) return { x: nx, y: ny };
       }
     }
     return { x, y };
@@ -392,45 +486,87 @@ export class Game {
   // ── 유닛 틱 ────────────────────────────────────────────────
   private tickUnit(u: Entity) {
     if (u.cooldown > 0) u.cooldown -= TICK_S;
-    const spec = UNITS[u.type];
+    const spec = u.sieged ? { ...UNITS[u.type], ...SIEGE } : UNITS[u.type];
     const o = u.order;
+
+    if (o.kind === 'idle' && u.pending.length) {
+      this.startOrder(u, u.pending.shift()!);
+      return;
+    }
 
     switch (o.kind) {
       case 'idle':
       case 'hold': {
-        const t = this.acquireTarget(u, spec.range + (o.kind === 'hold' ? 8 : spec.sight * 0.55));
-        if (t) this.tryShoot(u, t, o.kind === 'hold');
+        const t = this.acquireTarget(u, spec.range + u.radius);
+        if (t) this.tryShoot(u, t);
         break;
       }
       case 'move':
         this.stepPath(u, spec.speed);
-        if (u.path.length === 0) u.order = { kind: 'idle' };
+        if (!u.path.length) u.order = { kind: 'idle' };
         break;
+      case 'patrol':
       case 'attackMove': {
-        const t = this.acquireTarget(u, spec.sight * 0.6);
+        const t = this.acquireTarget(u, Math.max(spec.range + u.radius, spec.sight * .6));
         if (t) {
-          // 사거리 안이면 멈춰서 쏘고, 아니면 접근한다(A-클릭의 기본 동작)
+          o.engaged = true;
           if (this.dist(u, t) <= spec.range + t.radius) {
             u.path = [];
-            this.tryShoot(u, t, true);
+            this.tryShoot(u, t);
           } else this.stepToward(u, t, spec.speed);
           break;
         }
+        // 교전 중 적을 추적하던 경로를 버리고 원래 목적지까지 마저 진행한다.
+        if (o.engaged) {
+          o.engaged = false;
+          this.repath(u, o.x!, o.y!);
+        }
         this.stepPath(u, spec.speed);
-        if (u.path.length === 0) u.order = { kind: 'idle' };
+        if (!u.path.length) {
+          if (o.kind === 'patrol' && o.origin && !u.pending.length) {
+            const next = o.origin;
+            o.origin = { x: o.x!, y: o.y! };
+            o.x = next.x;
+            o.y = next.y;
+            this.repath(u, next.x, next.y);
+            if (!u.path.length) u.order = { kind: 'idle' };
+          } else u.order = { kind: 'idle' };
+        }
         break;
       }
       case 'attack': {
         const t = o.target ? this.byId.get(o.target) : undefined;
-        if (!t || t.hp <= 0) {
+        if (!t || t.hp <= 0 || (u.sieged && (this.dist(u, t) > spec.range + t.radius || this.dist(u, t) < SIEGE.minimum))) {
           u.order = { kind: 'idle' };
           u.path = [];
+        } else if (this.dist(u, t) <= spec.range + t.radius) {
+          u.path = [];
+          this.tryShoot(u, t);
+        } else this.stepToward(u, t, spec.speed);
+        break;
+      }
+      case 'repair': {
+        const t = this.byId.get(o.target!);
+        if (!t || t.hp <= 0 || t.hp >= t.maxHp || t.owner !== u.owner) {
+          u.order = { kind: 'idle' };
           break;
         }
-        if (this.dist(u, t) <= spec.range + t.radius) {
-          u.path = [];
-          this.tryShoot(u, t, true);
-        } else this.stepToward(u, t, spec.speed);
+        if (this.dist(u, t) > t.radius + 6) {
+          this.stepToward(u, t, spec.speed);
+          break;
+        }
+        u.path = [];
+        const cost = BUILDINGS[t.type] ?? UNITS[t.type];
+        const hp = Math.min(REPAIR_RATE * TICK_S, t.maxHp - t.hp);
+        const m = cost.costM * hp / (4 * t.maxHp);
+        const gas = cost.costG * hp / (4 * t.maxHp);
+        if (!this.canAfford(u.owner, m, gas)) {
+          u.order = { kind: 'idle' };
+          if (u.owner === PLAYER) this.notice = '수리 자원이 부족합니다';
+          break;
+        }
+        this.pay(u.owner, m, gas);
+        t.hp += hp;
         break;
       }
       case 'gather':
@@ -470,7 +606,7 @@ export class Game {
     for (const e of this.entities) {
       if (e.owner === u.owner || e.owner === NEUTRAL || e.hp <= 0) continue;
       const d = Math.hypot(e.x - u.x, e.y - u.y) - e.radius;
-      if (d > range) continue;
+      if (d > range || (u.sieged && this.dist(u, e) < SIEGE.minimum)) continue;
       const score = d + (e.kind === 'building' ? 220 : 0);
       if (score < bd) {
         bd = score;
@@ -480,9 +616,9 @@ export class Game {
     return best;
   }
 
-  private tryShoot(u: Entity, t: Entity, alreadyInRange: boolean) {
-    const spec = UNITS[u.type];
-    if (!alreadyInRange && this.dist(u, t) > spec.range + t.radius) return;
+  private tryShoot(u: Entity, t: Entity) {
+    const spec = u.sieged ? SIEGE : UNITS[u.type];
+    if (this.dist(u, t) > spec.range + t.radius) return;
     if (u.cooldown > 0) return;
     u.cooldown = spec.cooldown;
     this.damage(t, spec.dmg, u.owner);
@@ -500,6 +636,10 @@ export class Game {
   private damage(t: Entity, amount: number, from: number) {
     if (t.kind === 'resource') return;
     t.hp -= amount;
+    if (t.owner === PLAYER && this.elapsed - this.attackedAt > 6) {
+      this.attackedAt = this.elapsed;
+      this.alert(t, '공격받고 있습니다', true);
+    }
     // 맞은 유닛이 놀고 있었다면 반격하러 움직인다(가만히 맞고만 있지 않게)
     if (t.kind === 'unit' && t.order.kind === 'idle' && !UNITS[t.type]?.isWorker) {
       const attacker = this.entities.find((e) => e.owner === from && e.kind === 'unit' && Math.hypot(e.x - t.x, e.y - t.y) < UNITS[t.type].sight);
@@ -527,7 +667,9 @@ export class Game {
   private stepToward(u: Entity, t: Entity, speed: number) {
     // 목표가 움직였으면 길을 다시 잡는다(계속 새로 잡으면 비싸므로 거리로 판단)
     const last = u.path[u.path.length - 1];
-    if (!last || Math.hypot(last.x - t.x, last.y - t.y) > TILE * 2) this.repath(u, t.x, t.y);
+    if (!last || Math.hypot(last.x - t.x, last.y - t.y) > Math.max(TILE * 2, t.radius + u.radius + 5)) {
+      this.repath(u, t.x, t.y, t.radius + u.radius + 4);
+    }
     if (u.path.length === 0) {
       const dx = t.x - u.x;
       const dy = t.y - u.y;
@@ -550,7 +692,14 @@ export class Game {
       const dy = u.y - e.y;
       const d2 = dx * dx + dy * dy;
       const min = u.radius + e.radius;
-      if (d2 >= min * min || d2 === 0) continue;
+      if (d2 >= min * min) continue;
+      // 동일한 출구·집결점에서 정확히 겹친 유닛도 양쪽으로 갈라지게 한다.
+      if (d2 === 0) {
+        const dir = u.id > e.id ? 1 : -1;
+        if ((u.id + e.id) % 2) px += dir;
+        else py += dir;
+        continue;
+      }
       const d = Math.sqrt(d2) || 0.01;
       const push = (min - d) / min;
       px += (dx / d) * push;
@@ -580,7 +729,7 @@ export class Game {
     const spec = UNITS[u.type];
     let res = u.order.target ? this.byId.get(u.order.target) : undefined;
     // 캐던 덩이가 사라졌으면 근처 다른 자원으로 알아서 옮겨간다
-    if (!res || (res.type === 'mineral' && res.amount <= 0) || (res.type === 'refinery' && res.progress < 1)) {
+    if (!res || !this.harvestable(u, res)) {
       const next = this.nearestResource(u, u.carryType === 'gas' ? 'gas' : 'mineral') ?? this.nearestResource(u, 'mineral');
       if (!next) {
         u.order = { kind: 'idle' };
@@ -588,12 +737,12 @@ export class Game {
       }
       u.order = { kind: 'gather', target: next.id };
       u.homeResource = next.id;
-      this.repath(u, next.x, next.y);
+      this.repath(u, next.x, next.y, next.radius + u.radius + 4);
       res = next;
     }
     const d = Math.hypot(res.x - u.x, res.y - u.y);
     if (d > res.radius + u.radius + 4) {
-      if (u.path.length === 0) this.repath(u, res.x, res.y);
+      if (u.path.length === 0) this.repath(u, res.x, res.y, res.radius + u.radius + 4);
       this.stepPath(u, spec.speed);
       return;
     }
@@ -620,7 +769,7 @@ export class Game {
       return;
     }
     u.order = { kind: 'return', target: drop.id };
-    this.repath(u, drop.x, drop.y);
+    this.repath(u, drop.x, drop.y, drop.radius + u.radius + 4);
   }
 
   private tickReturn(u: Entity) {
@@ -633,10 +782,10 @@ export class Game {
         return;
       }
       u.order = { kind: 'return', target: drop.id };
-      this.repath(u, drop.x, drop.y);
+      this.repath(u, drop.x, drop.y, drop.radius + u.radius + 4);
     }
     if (Math.hypot(drop.x - u.x, drop.y - u.y) > drop.radius + u.radius + 4) {
-      if (u.path.length === 0) this.repath(u, drop.x, drop.y);
+      if (u.path.length === 0) this.repath(u, drop.x, drop.y, drop.radius + u.radius + 4);
       this.stepPath(u, spec.speed);
       return;
     }
@@ -645,6 +794,10 @@ export class Game {
     else p.minerals += u.carrying;
     u.carrying = 0;
     u.carryType = null;
+    if (u.pending.length) {
+      u.order = { kind: 'idle' };
+      return;
+    }
     // 캐던 자리로 자동 복귀 — 이게 없으면 일꾼이 한 번 나르고 멈춰서 계속 재지시해야 한다.
     const back = u.homeResource ? this.byId.get(u.homeResource) : undefined;
     const target = back && (back.type !== 'mineral' || back.amount > 0) ? back : this.nearestResource(u, 'mineral');
@@ -654,79 +807,95 @@ export class Game {
     }
     u.homeResource = target.id;
     u.order = { kind: 'gather', target: target.id };
-    this.repath(u, target.x, target.y);
+    this.repath(u, target.x, target.y, target.radius + u.radius + 4);
   }
 
   // ── 건설 ────────────────────────────────────────────────────
   private tickBuild(u: Entity) {
     const o = u.order;
-    const spec = UNITS[u.type];
-    if (!o.buildType || o.bx == null || o.by == null) {
+    const s = BUILDINGS[o.buildType!];
+    const fail = (msg: string) => {
       u.order = { kind: 'idle' };
-      return;
+      u.path = [];
+      if (u.owner === PLAYER) this.notice = msg;
+    };
+    const site = o.target ? this.byId.get(o.target) : this.unfinished(u.owner, s.id, o.bx!, o.by!);
+    // 파괴·취소된 공사장과 같은 자리에 새 건물을 자동 결제하지 않는다.
+    if (o.target && (!site || site.progress === 1 || site.hp <= 0)) return fail('공사가 종료됐습니다');
+    if (site) {
+      const other = this.builder(site);
+      if (other && other !== u) return fail('이미 다른 일꾼이 건설 중입니다');
+      o.target = site.id;
     }
-    const s = BUILDINGS[o.buildType];
-    const c = tileCenter(o.bx, o.by, s.w, s.h);
-    const site = this.entities.find(
-      (e) => e.kind === 'building' && e.owner === u.owner && e.progress < 1 && Math.hypot(e.x - c.x, e.y - c.y) < 4,
-    );
-
-    if (!site) {
-      // 아직 착공 전 — 자리까지 걸어간 뒤 자원을 내고 짓기 시작한다
-      if (Math.hypot(c.x - u.x, c.y - u.y) > Math.max(s.w, s.h) * TILE * 0.5 + u.radius + 6) {
-        if (u.path.length === 0) this.repath(u, c.x, c.y);
-        this.stepPath(u, spec.speed);
-        return;
-      }
-      if (!this.canPlace(o.buildType, o.bx, o.by, u.owner) || !this.canAfford(u.owner, s.costM, s.costG)) {
-        u.order = { kind: 'idle' };
-        if (u.owner === PLAYER) this.notice = '그 자리에는 지을 수 없습니다';
-        return;
-      }
-      this.pay(u.owner, s.costM, s.costG);
-      this.spawnBuilding(o.buildType, u.owner, o.bx, o.by, false);
-      return;
-    }
-
-    // 착공됨 — 붙어서 건설을 진행시킨다
-    if (Math.hypot(site.x - u.x, site.y - u.y) > site.radius + u.radius + 6) {
-      if (u.path.length === 0) this.repath(u, site.x, site.y);
-      this.stepPath(u, spec.speed);
+    const reach = Math.max(s.w, s.h) * TILE / 2 + u.radius + 6;
+    if (Math.hypot(o.x! - u.x, o.y! - u.y) > reach) {
+      if (!u.path.length) this.repath(u, o.x!, o.y!, reach);
+      if (!u.path.length) return fail('일꾼이 접근할 수 없는 위치입니다');
+      this.stepPath(u, UNITS[u.type].speed);
       return;
     }
     u.path = [];
-    site.buildLeft -= TICK_S;
-    const total = BUILDINGS[site.type].buildTime;
-    site.progress = Math.min(1, 1 - site.buildLeft / total);
-    site.hp = Math.max(site.hp, Math.round(site.maxHp * (0.1 + 0.9 * site.progress)));
-    if (site.buildLeft <= 0) {
-      site.progress = 1;
-      site.hp = site.maxHp;
-      // 다 지으면 일꾼은 원래 하던 일(채집)로 돌려보낸다 — 안 그러면 멍하니 서 있는다.
-      const m = this.nearestResource(u, 'mineral');
-      if (m) this.orderGather(u, m);
-      else u.order = { kind: 'idle' };
+    if (!site) {
+      if (!this.canPlace(s.id, o.bx!, o.by!, u.owner)) return fail('다른 건물이나 자원과 겹칩니다');
+      if (s.requires && !this.hasBuilding(u.owner, s.requires)) return fail(BUILDINGS[s.requires].name + ' 건설이 필요합니다');
+      if (!this.canAfford(u.owner, s.costM, s.costG)) return fail('착공할 자원이 부족합니다');
+      this.pay(u.owner, s.costM, s.costG);
+      o.target = this.spawnBuilding(s.id, u.owner, o.bx!, o.by!, false).id;
+      // 바로 아래에 지을 때 완성될 건물 속에 일꾼이 갇히지 않도록 한다.
+      for (const unit of this.entities) {
+        if (unit.kind !== 'unit') continue;
+        if (unit.x >= o.bx! * TILE && unit.x < (o.bx! + s.w) * TILE && unit.y >= o.by! * TILE && unit.y < (o.by! + s.h) * TILE) {
+          const spot = this.freeSpotNear(unit.x, unit.y);
+          unit.x = spot.x;
+          unit.y = spot.y;
+        }
+      }
+      return;
+    }
+    site.buildLeft = Math.max(0, site.buildLeft - TICK_S);
+    site.progress = 1 - site.buildLeft / s.buildTime;
+    site.hp = Math.min(site.maxHp, site.hp + .9 * site.maxHp * TICK_S / s.buildTime);
+    if (site.buildLeft === 0) {
+      if (site.owner === PLAYER) this.alert(site, s.name + ' 완성');
+      u.order = { kind: 'idle' };
+      if (!u.pending.length) {
+        const resource = s.onGeyser ? site : this.nearestResource(u, 'mineral');
+        if (resource) this.orderGather(u, resource);
+      }
     }
   }
 
-  // ── 플레이어 입력용 상위 명령 ────────────────────────────────
-  /** 우클릭 한 번으로 상황에 맞는 명령을 고른다(적→공격, 자원→채집, 그 외→이동). */
-  commandRight(ids: number[], wx: number, wy: number, target: Entity | null) {
-    for (const id of ids) {
-      const u = this.byId.get(id);
-      if (!u || u.kind !== 'unit' || u.owner !== PLAYER) continue;
-      if (target && target.owner !== PLAYER && target.owner !== NEUTRAL) this.orderAttack(u, target);
-      else if (target && target.kind === 'resource' && UNITS[u.type]?.isWorker) this.orderGather(u, target);
-      else if (target && target.type === 'refinery' && target.owner === PLAYER && UNITS[u.type]?.isWorker) this.orderGather(u, target);
-      else if (target && target.kind === 'building' && target.owner === PLAYER && u.carrying > 0 && BUILDINGS[target.type]?.dropoff) {
-        u.order = { kind: 'return', target: target.id };
-        this.repath(u, target.x, target.y);
-      } else this.orderMove(u, wx, wy);
+  canRepair(u: Entity, t: Entity) {
+    return u.owner === t.owner && u !== t && t.progress === 1 && t.hp < t.maxHp &&
+      (t.kind === 'building' || t.type === 'scv' || t.type === 'tank');
+  }
+
+  /** 우클릭은 건설 재개 → 자원 반납·채집 → 수리 → 이동 순으로 처리한다. */
+  commandRight(ids: number[], wx: number, wy: number, target: Entity | null, append = false) {
+    const active = ids.map(id => this.byId.get(id)).filter((e): e is Entity => e?.owner === PLAYER);
+    const worker = active.find(e => UNITS[e.type]?.isWorker);
+    if (worker && target?.owner === PLAYER && target.progress < 1) {
+      const f = footprintOf(target)!;
+      if (!this.builder(target)) this.orderBuild(worker, target.type, f.bx, f.by, append);
+      else this.notice = '이미 건설 중입니다';
+      return;
     }
-    // 건물만 선택했다면 우클릭은 랠리 지정
-    for (const id of ids) {
-      const b = this.byId.get(id);
-      if (b && b.kind === 'building' && b.owner === PLAYER) b.rally = { x: wx, y: wy };
+    if (worker && target?.type === 'geyser') {
+      this.notice = '가스 위에 리파이너리를 지으세요 (B → R)';
+      return;
+    }
+    for (const u of active) {
+      if (u.kind === 'building') {
+        if (BUILDINGS[u.type].produces) u.rally = { x: wx, y: wy };
+        continue;
+      }
+      const scv = UNITS[u.type]?.isWorker;
+      if (target && target.owner === ENEMY) this.issue(u, { kind: 'attack', target: target.id }, append);
+      else if (scv && target && this.harvestable(u, target)) this.issue(u, { kind: 'gather', target: target.id }, append);
+      else if (scv && target?.owner === PLAYER && u.carrying && target.type === 'cc' && target.progress === 1) {
+        this.issue(u, { kind: 'return', target: target.id }, append);
+      } else if (scv && target && this.canRepair(u, target)) this.issue(u, { kind: 'repair', target: target.id }, append);
+      else this.issue(u, { kind: 'move', x: wx, y: wy }, append);
     }
   }
 
@@ -737,7 +906,14 @@ export class Game {
       // 안 보이는 곳의 적은 클릭할 수 없다(안개 뒤를 찍어서 공격 못 하게)
       if (e.owner !== PLAYER && e.kind !== 'resource' && !this.map.isVisible(e.x, e.y)) continue;
       if (e.kind === 'resource' && !this.map.isExplored(e.x, e.y)) continue;
-      const r = e.kind === 'building' ? e.radius * 1.15 : e.radius + 4;
+      if (e.type === 'geyser' && e.refinery) continue;
+      const r = e.radius + 4;
+      if (e.kind === 'building' || e.type === 'geyser') {
+        const f = footprintOf(e)!;
+        if (Math.abs(wx - e.x) > f.w * TILE / 2 || Math.abs(wy - e.y) > f.h * TILE / 2) continue;
+        if (!best || best.kind !== 'unit') best = e;
+        continue;
+      }
       const d = Math.hypot(e.x - wx, e.y - wy);
       if (d <= r && d < bd) {
         bd = d;

@@ -22,6 +22,7 @@ export interface RenderOpts {
   vh: number;
   dragBox: { x1: number; y1: number; x2: number; y2: number } | null;
   ghost: Ghost | null;
+  ping?: { x: number; y: number; time: number; color: string } | null;
 }
 
 // 보이지 않는 지역의 격자는 지형 데이터와 무관하며 한 번만 그려 재사용한다.
@@ -120,6 +121,32 @@ export function renderGame(ctx: CanvasRenderingContext2D, g: Game, o: RenderOpts
   ctx.globalAlpha = 1;
 
   drawFog(ctx, g, cam, vw, vh, t0x, t0y, t1x, t1y);
+
+  // 선택한 생산 건물의 집결지와 이동·공격 명령의 실제 목적지를 표시한다.
+  const selected = g.byId.get(g.selection[0]);
+  if (selected?.owner === PLAYER && selected.rally) {
+    const x = selected.rally.x - cam.x, y = selected.rally.y - cam.y;
+    ctx.strokeStyle = '#ffdf87';
+    ctx.setLineDash([4, 5]);
+    ctx.beginPath();
+    ctx.moveTo(selected.x - cam.x, selected.y - cam.y);
+    ctx.lineTo(x, y);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.fillStyle = '#ffcf52';
+    ctx.fillRect(x, y - 19, 2, 20);
+    ctx.fillRect(x, y - 19, 12, 8);
+  }
+  if (o.ping) {
+    const t = (g.elapsed - o.ping.time) / .7;
+    ctx.globalAlpha = Math.max(0, 1 - t);
+    ctx.strokeStyle = o.ping.color;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(o.ping.x - cam.x, o.ping.y - cam.y, 5 + 14 * t, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.globalAlpha = 1;
+  }
 
   // 건물 배치 미리보기
   if (o.ghost) {
@@ -349,6 +376,13 @@ function drawUnit(ctx: CanvasRenderingContext2D, g: Game, e: Entity, cam: Camera
       break;
     }
     case 'tank': {
+      if (e.sieged) {
+        ctx.save();
+        ctx.strokeStyle = '#ffd46a';
+        ctx.lineWidth = 3;
+        ctx.strokeRect(x - r - 1, y - r, r * 2 + 2, r * 2);
+        ctx.restore();
+      }
       ctx.fillRect(x - r, y - r * 0.7, r * 2, r * 1.4);
       ctx.fillStyle = dark;
       ctx.fillRect(x - r * 0.25, y - r * 1.5, r * 0.5, r * 1.1); // 포신
@@ -439,7 +473,13 @@ export function renderMinimap(ctx: CanvasRenderingContext2D, g: Game, cam: Camer
     const d = e.kind === 'building' ? 4 : 2.5;
     ctx.fillRect((e.x / TILE) * s - d / 2, (e.y / TILE) * s - d / 2, d, d);
   }
-  ctx.strokeStyle = '#ffffffaa';
+  if (g.lastAlert && g.elapsed - g.lastAlert.time < 4) {
+    ctx.strokeStyle = g.lastAlert.danger ? '#ff6658' : '#ffda79';
+    ctx.beginPath();
+    ctx.arc(g.lastAlert.x / TILE * s, g.lastAlert.y / TILE * s, 5 + (g.elapsed * 7 % 5), 0, Math.PI * 2);
+    ctx.stroke();
+  }
+  ctx.strokeStyle = '#f3faff';
   ctx.lineWidth = 1;
   ctx.strokeRect((cam.x / TILE) * s, (cam.y / TILE) * s, (vw / TILE) * s, (vh / TILE) * s);
 }

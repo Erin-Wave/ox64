@@ -22,7 +22,7 @@ export class AI {
   private owner: number;
   private foe: number;
 
-  constructor(owner: number = ENEMY) {
+  constructor(owner: number = ENEMY, private practice = false) {
     this.owner = owner;
     this.foe = owner === ENEMY ? 0 : ENEMY;
   }
@@ -30,7 +30,7 @@ export class AI {
   update(g: Game, dt: number) {
     this.think -= dt;
     if (this.think > 0) return;
-    this.think = 0.5;
+    this.think = this.practice ? 2 : 0.5;
 
     const my = this.owner;
     const p = g.players[my];
@@ -43,7 +43,7 @@ export class AI {
     this.manageWorkers(g, workers);
 
     // 1) 일꾼 — 커맨드 센터가 놀지 않게 채운다
-    if (cc && workers.length < WORKER_TARGET && cc.queue.length === 0) g.train(cc, 'scv');
+    if (cc && workers.length < (this.practice ? 9 : WORKER_TARGET) && cc.queue.length === 0) g.train(cc, 'scv');
 
     // 2) 인구 — 막히기 전에 미리 짓는다(막힌 뒤에 지으면 이미 늦다).
     // 생산 시설이 늘수록 인구가 더 빨리 차므로 여유분도 같이 키운다.
@@ -66,7 +66,7 @@ export class AI {
     else if (
       has('barracks') &&
       p.minerals >= 350 &&
-      buildings.filter((b) => b.type === 'barracks').length < 6 &&
+      buildings.filter((b) => b.type === 'barracks').length < (this.practice ? 2 : 6) &&
       !this.someoneBuilding(units, 'barracks')
     )
       this.build(g, workers, 'barracks');
@@ -85,6 +85,7 @@ export class AI {
     }
 
     // 5) 공격 — 기준선을 넘으면 플레이어 본진으로 밀고 들어간다
+    if (this.practice && g.elapsed < 170) return;
     if (!this.attacking && army.length >= this.attackAt) {
       this.attacking = true;
       const target = this.playerTarget(g);

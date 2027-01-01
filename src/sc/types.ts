@@ -37,6 +37,8 @@ export interface Vec {
 export type OrderKind =
   | 'idle'
   | 'move'
+  | 'patrol'
+  | 'repair'
   | 'attackMove' // 이동하다 적을 보면 교전(A + 클릭)
   | 'attack' // 특정 대상 공격
   | 'gather' // 자원 채집(캐고 → 반납 → 다시 캐기를 스스로 반복)
@@ -53,6 +55,8 @@ export interface Order {
   target?: number;
   /** build 명령 전용 — 무엇을 어느 타일에 지을지 */
   buildType?: string;
+  origin?: Vec; // 순찰 출발점
+  engaged?: boolean; // 교전 뒤에는 원래 행군 경로를 다시 계산한다
   bx?: number;
   by?: number;
 }
@@ -80,6 +84,8 @@ export interface Entity {
 
   // ── 유닛 전용 ──
   order: Order;
+  pending: Order[];
+  sieged?: boolean;
   path: Vec[];
   cooldown: number; // 남은 공격 쿨다운(초)
   carrying: number; // 들고 있는 자원량

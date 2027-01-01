@@ -16,6 +16,7 @@
     "check:walls": "esbuild scripts/check-walls.ts --bundle --platform=node --format=esm --outfile=node_modules/.cache/ox64-check-walls.mjs --log-level=warning && node node_modules/.cache/ox64-check-walls.mjs",
     "check:candles": "esbuild scripts/check-candles.ts --bundle --platform=node --format=esm --outfile=node_modules/.cache/ox64-check-candles.mjs --log-level=warning && node node_modules/.cache/ox64-check-candles.mjs",
     "sim:crate": "esbuild scripts/sim-crate.ts --bundle --platform=node --format=esm --outfile=node_modules/.cache/ox64-sim-crate.mjs --log-level=warning && node node_modules/.cache/ox64-sim-crate.mjs",
+    "check:rts": "esbuild scripts/check-rts.ts --bundle --platform=node --format=esm --outfile=node_modules/.cache/ox64-rts.mjs --log-level=warning && node node_modules/.cache/ox64-rts.mjs",
     "sync:tf": "node scripts/sync-tf.mjs"
   },
   "dependencies": {
