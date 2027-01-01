@@ -153,6 +153,13 @@ export function meterReadStmt(env: Env): D1PreparedStatement {
 export function primeMeter(rowsEst: number | null | undefined): void {
   cache = { at: Date.now(), day: rowsEst ?? 0 };
 }
+/** 다음 `autoWritesBlocked` 가 D1 을 읽게 되나(캐시가 없거나 낡았다) — 그렇다면 호출자가 `meterReadStmt` 를 자기 읽기 batch 에
+ * 얹어 왕복 하나를 아낀다(§ spot.ts runMarketMakerWith — 새 isolate 의 첫 폴링, 그 뒤엔 분마다 한 번). */
+export function meterStale(): boolean {
+  if (!cache) return true;
+  const blocked = cache.day >= NIBBLE_BLOCK_DAY_ROWS;
+  return Date.now() - cache.at >= (blocked ? CACHE_MS_BLOCKED : CACHE_MS);
+}
 
 type BlockKind = 'nibble' | 'repeat' | 'entry' | 'bot';
 const BLOCK_AT: Record<BlockKind, number> = {

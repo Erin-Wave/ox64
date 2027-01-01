@@ -702,11 +702,14 @@ export function isGuardAbort(e: unknown): boolean {
 }
 /** 가드가 든 batch 실행 — 가드에 걸려 되돌려졌으면 false(아무것도 안 바뀜), 다른 오류는 그대로 던진다(역시 아무것도 안 바뀜). */
 export async function guardedBatch(env: Env, stmts: D1PreparedStatement[]): Promise<boolean> {
+  return (await guardedBatchResults(env, stmts)) !== null;
+}
+/** guardedBatch 와 같고 결과를 돌려준다(가드에 걸렸으면 null) — 끝에 얹은 읽기(§ stateReadStmts)의 결과가 필요할 때. */
+export async function guardedBatchResults(env: Env, stmts: D1PreparedStatement[]): Promise<D1Result[] | null> {
   try {
-    await env.DB.batch(stmts);
-    return true;
+    return await env.DB.batch(stmts);
   } catch (e) {
-    if (isGuardAbort(e)) return false;
+    if (isGuardAbort(e)) return null;
     throw e;
   }
 }
@@ -1283,17 +1286,40 @@ const ordersStmt = (env: Env, uid: string, ordersSince?: number) =>
     : env.DB.prepare(
         'SELECT id, symbol, side, price, size, leverage, kind, pnl, created_at FROM orders WHERE user_id = ? ORDER BY created_at DESC LIMIT 50',
       ).bind(uid);
+/** loadState 응답의 머리 — 계정 행 + 주문내역(증분). 통합 폴링은 이걸 봇 상태 행과 **같은 batch 로** 미리 읽어 넘긴다(§ _trading accountReads). */
+export interface StateHead {
+  user: UserRow | null;
+  orders: OrderRow[];
+}
+/** StateHead 를 읽는 문장 둘(순서 = parseStateHead). */
+export function stateHeadStmts(env: Env, uid: string, ordersSince?: number): D1PreparedStatement[] {
+  return [env.DB.prepare(USER_COLS_SQL).bind(uid), ordersStmt(env, uid, ordersSince)];
+}
+export function parseStateHead(r: D1Result[]): StateHead {
+  return { user: (r[0].results[0] as UserRow | undefined) ?? null, orders: r[1].results as OrderRow[] };
+}
+/** loadState 의 읽기 전부 — 머리(계정·주문내역) + 포지션 · 대기 주문 · 조건부(순서 = parseStateRows).
+ * 체결 batch **끝에** 얹으면 쓰기 직후의 상태를 같은 왕복에 받는다(§ order.ts open/close, 2026-12-09 — 응답용 읽기 왕복 하나가 사라진다).
+ * ⚠ 쓰기 batch 에 얹으면 이 SELECT 가 실패할 때 쓰기도 함께 되돌려진다 — 운영 DB 에 늘 있는 테이블만 읽는 문장이라 얹을 수 있는 것이다.
+ * 여기에 새 테이블을 읽는 문장을 더할 땐 그 테이블이 없을 수 있는지부터 볼 것. */
+export function stateReadStmts(env: Env, uid: string, ordersSince?: number): D1PreparedStatement[] {
+  return [
+    ...stateHeadStmts(env, uid, ordersSince),
+    env.DB.prepare('SELECT * FROM positions WHERE user_id = ? ORDER BY opened_at DESC').bind(uid),
+    env.DB.prepare('SELECT * FROM pending_orders WHERE user_id = ? ORDER BY created_at DESC').bind(uid),
+    env.DB.prepare('SELECT * FROM conditional_orders WHERE user_id = ? ORDER BY created_at DESC').bind(uid),
+  ];
+}
+/** stateReadStmts 의 결과 → loadState 에 넘길 머리·스냅샷(넘기면 loadState 는 아무것도 읽지 않는다). */
+export function parseStateRows(r: D1Result[]): { head: StateHead; snapshot: StateSnapshot } {
+  return {
+    head: parseStateHead(r),
+    snapshot: { positions: r[2].results as PositionRow[], pendings: r[3].results as PendingRow[], conditionals: r[4].results as ConditionalRow[] },
+  };
+}
 /** loadState 의 읽기 — batch 한 번(§ loadState). 목록이 필요 없으면(스냅샷 재사용) 계정·주문내역 둘만. */
 async function loadStateRows(env: Env, uid: string, ordersSince: number | undefined, lists: boolean): Promise<StateRows> {
-  const stmts = [env.DB.prepare(USER_COLS_SQL).bind(uid), ordersStmt(env, uid, ordersSince)];
-  if (lists) {
-    stmts.push(
-      env.DB.prepare('SELECT * FROM positions WHERE user_id = ? ORDER BY opened_at DESC').bind(uid),
-      env.DB.prepare('SELECT * FROM pending_orders WHERE user_id = ? ORDER BY created_at DESC').bind(uid),
-      env.DB.prepare('SELECT * FROM conditional_orders WHERE user_id = ? ORDER BY created_at DESC').bind(uid),
-    );
-  }
-  const r = await env.DB.batch(stmts);
+  const r = await env.DB.batch(lists ? stateReadStmts(env, uid, ordersSince) : stateHeadStmts(env, uid, ordersSince));
   return {
     user: (r[0].results[0] as UserRow | undefined) ?? null,
     orders: r[1].results as OrderRow[],
@@ -1324,11 +1350,16 @@ export async function loadState(
   marks?: Record<string, number>,
   ordersSince?: number,
   snapshot?: StateSnapshot | null,
+  /** 스냅샷과 **같은 batch** 로 미리 읽은 계정 행·주문내역(§ StateHead) — 스냅샷이 있을 때만 쓴다(없으면 어차피 전부 다시 읽는다). */
+  head?: StateHead | null,
 ) {
   // ⚠⚠ 읽기는 **batch 한 번**(2026-11-20) — 계정 · 주문내역(증분) · (스냅샷이 없으면) 포지션 · 대기 주문 · 조건부. 예전엔 하나씩
   // 차례로 5번 오갔다(DB 는 서울, 함수는 접속한 엣지라 왕복 한 번이 50~150ms — § spot.ts matchMarketOxOrder). batch 가 깨지면(조건부
-  // 테이블이 없는 옛 DB 등) 아래 `loadStateRowsSeq` 로 예전처럼 하나씩.
-  const rows = await loadStateRows(env, uid, ordersSince, !snapshot).catch(() => loadStateRowsSeq(env, uid, ordersSince, !snapshot));
+  // 테이블이 없는 옛 DB 등) 아래 `loadStateRowsSeq` 로 예전처럼 하나씩. 통합 폴링은 스냅샷·머리를 미리 읽어 넘겨 **0번**이다(2026-12-09).
+  const rows: StateRows =
+    snapshot && head
+      ? { user: head.user, orders: head.orders, positions: [], pending: [], conditionals: [] }
+      : await loadStateRows(env, uid, ordersSince, !snapshot).catch(() => loadStateRowsSeq(env, uid, ordersSince, !snapshot));
   const user = rows.user;
   if (!user) return null;
   const vip = vipOf(user.total_volume ?? 0);

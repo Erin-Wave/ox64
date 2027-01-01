@@ -11,6 +11,7 @@
 
 import {
   type D1PreparedStatement,
+  type D1Result,
   type Env,
   type PendingRow,
   type PositionRow,
@@ -42,6 +43,9 @@ import {
   orderRowStmt,
   planRealEntry,
   vipOf,
+  type StateHead,
+  stateHeadStmts,
+  parseStateHead,
 } from './_shared';
 import { autoWritesBlocked } from './_budget';
 import {
@@ -52,6 +56,7 @@ import {
   crossingOxPendings,
   recordVirtualFill,
   PARTIAL_FILL_COOLDOWN_MS,
+  type BotBook,
 } from './api/spot';
 
 const EPS = 1e-9; // 부동소수점 잔여수량 판정 오차(조건부 주문 부분체결 잔량 등)
@@ -690,6 +695,60 @@ export async function checkTriggers(
 export interface TriggerScan {
   prices: Record<string, number>;
   fresh: { positions: PositionRow[]; pendings: PendingRow[]; conditionals: ConditionalRow[] } | null;
+  /** 호출자가 `opts.extra` 로 실은 읽기의 결과(같은 batch, 순서 그대로). ⚠ **그대로 써도 될 때만** 실린다 — 평가가 아무것도 쓸 수
+   * 없었고(fresh 와 같은 판정) 바깥 시세를 기다리지도 않았을 때(들고 있는 게 전부 가상 코인 — 기다린 만큼 읽은 사다리가 낡는다).
+   * 아니면 null 이고 호출자가 지금 다시 읽는다. */
+  extra: D1Result[] | null;
+}
+
+/** scanTriggers 가 평가에 쓰는 그 유저의 계정 데이터. */
+export interface ScanRows {
+  pendings: PendingRow[];
+  positions: PositionRow[];
+  conditionals: ConditionalRow[];
+  /** undefined = 못 읽음(강제청산 판정이 직접 읽는다), null = 계정 없음 */
+  balances: WalletBalances | null | undefined;
+  /** 이 유저가 걸린 가상 코인들의 기준가(§ scanTriggers) */
+  refSeed: Record<string, number>;
+}
+/** scanTriggers 의 목록 읽기 넷 — 대기 주문 · 포지션 · 조건부 · 걸린 가상 코인 기준가(순서 = parseScanLists). 잔고는 호출자가 붙인다. */
+function scanListStmts(env: Env, uid: string, want?: string): D1PreparedStatement[] {
+  return [
+    env.DB.prepare('SELECT * FROM pending_orders WHERE user_id = ?').bind(uid),
+    env.DB.prepare('SELECT * FROM positions WHERE user_id = ?').bind(uid),
+    env.DB.prepare('SELECT * FROM conditional_orders WHERE user_id = ?').bind(uid),
+    env.DB.prepare(
+      'SELECT id, ref_price FROM spot_bot_state WHERE id IN (SELECT symbol FROM positions WHERE user_id = ? UNION SELECT symbol FROM pending_orders WHERE user_id = ? UNION SELECT symbol FROM conditional_orders WHERE user_id = ? UNION SELECT ?)',
+    ).bind(uid, uid, uid, want ?? ''),
+  ];
+}
+function parseScanLists(r: D1Result[], balances: WalletBalances | null): ScanRows {
+  const refSeed: Record<string, number> = {};
+  for (const x of r[3].results as { id: string; ref_price: number }[]) if (x.ref_price > 0) refSeed[x.id] = x.ref_price;
+  return {
+    pendings: r[0].results as PendingRow[],
+    positions: r[1].results as PositionRow[],
+    conditionals: r[2].results as ConditionalRow[],
+    balances,
+    refSeed,
+  };
+}
+
+/** 통합 폴링(§ state.ts `?tick=…&state=1`)이 봇 상태 행과 **같은 batch** 로 미리 읽는 계정 데이터(2026-12-09) — 트리거 평가의 읽기
+ * (scanTriggers) + 응답 머리(계정 행·주문내역 증분, loadState). 잔고는 따로 안 읽고 계정 행에서 꺼낸다(같은 행을 두 번 읽지 않는다).
+ * ⚠ 결과는 그 batch 시점의 것이다 — 그 뒤 이 요청의 재호가 sweep 이 체결을 냈거나 봇 커밋이 경합에서 졌으면 쓰지 말 것
+ * (§ spot.ts MarketTick.accountFresh). */
+export function accountReads(env: Env, uid: string, ordersSince?: number) {
+  const lists = scanListStmts(env, uid);
+  const stmts = [...lists, ...stateHeadStmts(env, uid, ordersSince)];
+  return {
+    stmts,
+    parse(r: D1Result[]): { scan: ScanRows; head: StateHead } {
+      const head = parseStateHead(r.slice(lists.length));
+      const u = head.user;
+      return { scan: parseScanLists(r, u ? { balance: u.balance, krw_balance: u.krw_balance ?? 0 } : null), head };
+    },
+  };
 }
 
 /**
@@ -711,39 +770,43 @@ export async function scanTriggers(
   seed?: Record<string, number>,
   budget: FillBudget = { q: POLL_FILL_Q }, // 폴링이 기본(§ POLL_FILL_Q)
   want?: string, // 시세를 같이 받아 둘 심볼(주문하려는 가상 코인 — 아직 안 들고 있어도 기준가를 같은 batch 로)
+  opts: {
+    /** 호출자가 다른 읽기와 한 batch 로 **미리 읽은** 계정 데이터(§ accountReads) — 있으면 여기선 읽지 않는다. */
+    pre?: ScanRows | null;
+    /** 호출자가 이미 쥔 가상 코인 사다리(§ spot.ts TickCtx.book) — OX 대기 주문의 크로스 판정이 그 페어는 다시 읽지 않는다. */
+    books?: Record<string, BotBook>;
+    /** 이 점검의 읽기 batch 에 **같이 실을** 읽기(주문이 체결 준비에 쓸 것 — § order.ts open/close, 2026-12-09). 결과 = TriggerScan.extra.
+     * ⚠ SELECT 만 — 실패하면 점검 읽기 전체가 예전의 하나씩 읽기로 떨어진다(그때 extra 는 null). `pre` 와 같이 쓰지 않는다. */
+    extra?: D1PreparedStatement[];
+  } = {},
 ): Promise<TriggerScan> {
   // ⚠⚠ 읽기는 **batch 한 번**(2026-11-20) — 대기 주문 · 포지션 · 조건부 · 잔고 · 이 유저가 걸린 가상 코인의 기준가. 예전엔 하나씩
   // 차례로 4~5번 오갔다(DB 는 서울, 함수는 접속한 엣지라 왕복 한 번이 50~150ms — § spot.ts matchMarketOxOrder). 가상 코인 기준가는
   // 유저의 포지션·대기·조건부 심볼(+ `want` — 주문하려는 심볼)만 서브쿼리로 고른다. batch 가 깨지면(조건부 테이블이 없는 옛 DB 등)
-  // 예전처럼 하나씩 읽는다.
-  let pendings: PendingRow[];
-  let positions: PositionRow[];
-  let conditionals: ConditionalRow[];
-  let balances: WalletBalances | null | undefined; // undefined = 못 읽음(강제청산 판정이 직접 읽는다)
-  const refSeed: Record<string, number> = {};
-  try {
-    const [pend, pos, cond, bal, refs] = await env.DB.batch([
-      env.DB.prepare('SELECT * FROM pending_orders WHERE user_id = ?').bind(uid),
-      env.DB.prepare('SELECT * FROM positions WHERE user_id = ?').bind(uid),
-      env.DB.prepare('SELECT * FROM conditional_orders WHERE user_id = ?').bind(uid),
-      env.DB.prepare('SELECT balance, krw_balance FROM users WHERE id = ?').bind(uid),
-      env.DB.prepare(
-        'SELECT id, ref_price FROM spot_bot_state WHERE id IN (SELECT symbol FROM positions WHERE user_id = ? UNION SELECT symbol FROM pending_orders WHERE user_id = ? UNION SELECT symbol FROM conditional_orders WHERE user_id = ? UNION SELECT ?)',
-      ).bind(uid, uid, uid, want ?? ''),
-    ]);
-    pendings = pend.results as PendingRow[];
-    positions = pos.results as PositionRow[];
-    conditionals = cond.results as ConditionalRow[];
-    balances = (bal.results[0] as WalletBalances | undefined) ?? null;
-    for (const r of refs.results as { id: string; ref_price: number }[]) if (r.ref_price > 0) refSeed[r.id] = r.ref_price;
-  } catch {
-    pendings = (await env.DB.prepare('SELECT * FROM pending_orders WHERE user_id = ?').bind(uid).all<PendingRow>()).results;
-    positions = (await env.DB.prepare('SELECT * FROM positions WHERE user_id = ?').bind(uid).all<PositionRow>()).results;
-    conditionals = await loadConditionals(env, uid);
+  // 예전처럼 하나씩 읽는다. 통합 폴링은 이 읽기를 봇 상태 행과 같은 batch 로 미리 해서 넘긴다(`opts.pre`, 2026-12-09).
+  let rows: ScanRows;
+  let extra: D1Result[] | null = null;
+  if (opts.pre) rows = opts.pre;
+  else {
+    try {
+      const head = [...scanListStmts(env, uid, want), env.DB.prepare('SELECT balance, krw_balance FROM users WHERE id = ?').bind(uid)];
+      const r = await env.DB.batch([...head, ...(opts.extra ?? [])]);
+      rows = parseScanLists(r, (r[4].results[0] as WalletBalances | undefined) ?? null);
+      if (opts.extra?.length) extra = r.slice(head.length);
+    } catch {
+      rows = {
+        pendings: (await env.DB.prepare('SELECT * FROM pending_orders WHERE user_id = ?').bind(uid).all<PendingRow>()).results,
+        positions: (await env.DB.prepare('SELECT * FROM positions WHERE user_id = ?').bind(uid).all<PositionRow>()).results,
+        conditionals: await loadConditionals(env, uid),
+        balances: undefined, // 못 읽음 — 강제청산 판정이 직접 읽는다
+        refSeed: {},
+      };
+    }
   }
+  const { pendings, positions, conditionals, balances, refSeed } = rows;
   const fresh = { positions, pendings, conditionals };
   if (pendings.length === 0 && positions.length === 0 && conditionals.length === 0) {
-    return { prices: { ...refSeed, ...seed }, fresh };
+    return { prices: { ...refSeed, ...seed }, fresh, extra };
   }
 
   const symbols = [
@@ -751,13 +814,16 @@ export async function scanTriggers(
   ];
   // 호출자가 준 시세(seed — 통합 폴링의 방금 커밋한 기준가)가 batch 로 읽은 기준가보다 우선한다(더 새 값이다)
   const prices = await fetchPrices(env, symbols, { ...refSeed, ...seed });
-  const liquidated = await runTriggers(env, uid, pendings, positions, conditionals, prices, undefined, budget, balances);
+  const liquidated = await runTriggers(env, uid, pendings, positions, conditionals, prices, undefined, budget, balances, opts.books);
   const canWrite =
     liquidated ||
     pendings.length > 0 ||
     conditionals.length > 0 ||
     positions.some((p) => p.stop_loss != null || p.take_profit != null);
-  return { prices, fresh: canWrite ? null : fresh };
+  // 미리 실은 읽기는 "그 사이 이 요청이 아무것도 못 썼고(canWrite 거짓) 바깥 시세도 안 기다렸을 때"만 넘긴다(§ TriggerScan.extra).
+  // canWrite 가 거짓이면 걸린 건 포지션뿐이라 symbols = 포지션 심볼이다.
+  const waited = symbols.some((s) => !isVirtualSymbol(s));
+  return { prices, fresh: canWrite ? null : fresh, extra: canWrite || waited ? null : extra };
 }
 
 /** 트리거 평가 본체 — 한 유저의 데이터·시세를 이미 손에 쥔 상태에서 강제청산 → 지정가 → SL/TP →
@@ -773,6 +839,7 @@ async function runTriggers(
   ranges?: PriceRanges,
   budget: FillBudget = { q: POLL_FILL_Q },
   balances?: WalletBalances | null, // 같은 요청이 방금 읽은 잔고(§ scanTriggers) — 강제청산 판정이 다시 안 읽는다
+  books?: Record<string, BotBook>, // 같은 요청이 이미 쥔 가상 코인 사다리(§ scanTriggers opts.books)
 ): Promise<boolean> {
   // ⚠ 트리거 "발동 여부"는 현재가 한 점이 아니라 **직전 평가 이후 지나온 가격 범위**로 판정한다
   // (2026-08-14). 실제 거래소도 구간의 고가/저가로 스탑을 판정한다. 이게 필요한 이유: OX 가격은
@@ -803,7 +870,7 @@ async function runTriggers(
   budget.q -= reserved;
   // 사다리 읽기 1쿼리도 몫에서 뗀다 — 몫이 없으면 OX 대기 주문은 이번엔 통째로 건너뛴다(다음 평가에서).
   const oxPend = pendings.filter((p) => isVirtualSymbol(p.symbol) && prices[p.symbol] != null);
-  const crossing = oxPend.length && spend(budget, 1) ? await crossingOxPendings(env, oxPend) : new Set<string>();
+  const crossing = oxPend.length && spend(budget, 1) ? await crossingOxPendings(env, oxPend, books) : new Set<string>();
   // 이미 부분 체결된 주문의 **재**체결은 예산 차단 대상이다(§ _budget.ts 'nibble' — sweepRestingOxPendings 와 같은 규칙).
   // 걸릴 재체결이 있을 때만 계량기를 본다(흔한 경로는 조회 0).
   const refillBlocked =

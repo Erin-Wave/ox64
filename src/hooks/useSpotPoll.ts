@@ -24,6 +24,9 @@ import { useListing } from '@/components/Listing';
  * sweepRestingOxPendings/sweepTriggers 가 그대로 처리한다(= 탭을 아예 닫아둔 것과 동일한 동작).
  * 돌아오면 즉시 1회 폴링해 호가창을 최신으로 맞춘다.
  */
+/** 요청 시작 간격. 응답이 이보다 늦으면 다음 요청은 끝나자마자 나간다(§ 아래 effect — 주기 = max(이 값, 응답 시간)). */
+const POLL_MS = 1000;
+
 export function useSpotPoll() {
   const symbol = useMarketStore((s) => s.symbol);
   const interval = useMarketStore((s) => s.interval);
@@ -39,26 +42,40 @@ export function useSpotPoll() {
     // ⚠ 폴링 대상은 "지금 보고 있는 가상 코인" 이다 — 심볼을 안 넘기면 어느 코인을 보든 첫 번째
     // 가상 코인의 호가창이 그려진다(가상 코인이 둘 이상이면 바로 티가 난다).
     spotClear(); // 이전 코인의 호가/체결이 잠깐 남아 보이지 않게
-    let t: number | undefined;
-    // ⚠ 직전 요청이 아직 안 끝났으면 건너뛴다(2026-10-01) — 느린 망에서 1초마다 새 요청이 겹겹이 쌓이면 요청 수(무료 10만/일)만
-    // 늘고 응답 순서도 뒤섞인다. 끝나는 대로 다음 차례에 이어간다.
+    // ⚠⚠ 다음 요청은 **직전 요청이 끝난 뒤** 예약한다 — 시작 간격 POLL_MS, 응답이 그보다 늦으면 끝나자마자(2026-12-09).
+    // 예전엔 `setInterval(1초)` + "직전 요청이 아직 안 끝났으면 건너뜀"이라 응답이 1.04초면 다음 차례(1초)를 통째로 건너뛰고
+    // 2초에야 다시 나갔다 — 갱신 주기가 응답 시간을 **다음 정수 초로 올린 값**(1.04초 → 2초, 2.1초 → 3초)이 됐다. 그날 한국
+    // 요청이 홍콩 대신 싱가포르 엣지로 가 응답 중앙값이 0.28 → 1.04초가 되자 호가·체결이 "2~3초 주기"로 굼떴다(제보, 운영 분석).
+    // 지금은 주기 = max(POLL_MS, 응답 시간)이다. 요청은 여전히 한 번에 하나(겹치면 요청 수만 늘고 응답 순서가 뒤섞인다).
+    let timer: number | undefined;
+    let running = false; // 탭이 보이는 동안만 true
     let inFlight = false;
-    const tick = () => {
-      if (inFlight) return;
+    let lastStart = 0;
+    const run = () => {
+      timer = undefined;
+      if (!running || inFlight) return;
       inFlight = true;
+      lastStart = Date.now();
       void spotTick(symbol, interval).finally(() => {
         inFlight = false;
+        schedule();
       });
     };
+    const schedule = () => {
+      if (!running || inFlight || timer !== undefined) return;
+      timer = window.setTimeout(run, Math.max(0, lastStart + POLL_MS - Date.now()));
+    };
     const start = () => {
-      if (t !== undefined) return;
-      tick(); // 돌아온 직후 한 번은 즉시(호가창이 낡은 채로 1초 기다리지 않게)
-      t = window.setInterval(tick, 1000);
+      if (running) return;
+      running = true;
+      // 돌아온 직후 한 번은 즉시(호가창이 낡은 채로 1초 기다리지 않게) — 숨기 전에 보낸 요청이 아직 안 끝났으면 끝나는 대로
+      lastStart = 0;
+      if (!inFlight) run();
     };
     const stop = () => {
-      if (t === undefined) return;
-      clearInterval(t);
-      t = undefined;
+      running = false;
+      if (timer !== undefined) clearTimeout(timer);
+      timer = undefined;
     };
     const onVisibility = () => (document.visibilityState === 'visible' ? start() : stop());
     onVisibility();

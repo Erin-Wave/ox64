@@ -11,6 +11,7 @@ import {
   type PendingRow,
   type PositionRow,
   type D1PreparedStatement,
+  type D1Result,
   feeRateOf,
   feeAccrualStmts,
   isVirtualSymbol,
@@ -26,13 +27,14 @@ import {
   pendingClaimStmt,
   guardStmt,
   guardedBatch,
+  guardedBatchResults,
   heldPositions,
   splitHeld,
   netCutOf,
   netCutUpnl,
   orderRowStmt,
 } from '../_shared';
-import { autoWritesBlocked, meterStmt, meterReadStmt, primeMeter } from '../_budget';
+import { autoWritesBlocked, meterStmt, meterReadStmt, meterStale, primeMeter } from '../_budget';
 
 /**
  * 가상 코인(OX/USDT · EW/USDT) — 외부 시세가 없어 이 파일의 봇이 체결가를 만든다. 그 외에는 실제 38종과
@@ -467,11 +469,13 @@ function candleUpsertOne(env: Env, pair: string, price: number, size: number, si
  * 과거 범위는 링 버퍼 길이(TAPE_MAX ≈ 70초)로 제한되는데, <60s 인터벌은 애초에 과거 페이지가 없고(loadSpotCandles)
  * 기본 표시가 ~38봉이라 실사용엔 영향이 없다. */
 async function bucketTradesToCandles(env: Env, pair: string, bucketMs: number, limit: number) {
-  const [stateRow] = await Promise.all([
-    env.DB.prepare('SELECT tape_json FROM spot_bot_state WHERE id = ?').bind(pair).first<{ tape_json: string | null }>(),
-  ]);
+  const stateRow = await env.DB.prepare('SELECT tape_json FROM spot_bot_state WHERE id = ?').bind(pair).first<{ tape_json: string | null }>();
+  return bucketTapeToCandles(stateRow?.tape_json, bucketMs, limit);
+}
+/** bucketTradesToCandles 의 계산 — 테이프(상태 행의 tape_json)를 이미 손에 쥐었으면(§ TickCtx.tapeJson) 이것만 부른다. */
+function bucketTapeToCandles(tapeJson: string | null | undefined, bucketMs: number, limit: number) {
   // 유저 체결도 테이프에 있다(§ userTapeStmt) — 시각순으로 다시 세운다(유저 체결과 봇 커밋이 겹치면 순서가 살짝 뒤바뀔 수 있다).
-  const trades = parseTape(stateRow?.tape_json)
+  const trades = parseTape(tapeJson)
     .map((t) => ({ price: t.price, size: t.size, created_at: t.createdAt }))
     .sort((a, b) => a.created_at - b.created_at);
   if (trades.length === 0) return [];
@@ -634,6 +638,100 @@ export async function loadVirtualStats(env: Env): Promise<Record<string, { price
 
 const CANDLE_COLS = 'bucket, open, high, low, close, volume, open_at, close_at, buy_volume, sell_volume';
 
+/** 캔들 조회 한 번의 기하 — 목표 인터벌을 어느 저장 인터벌에서 몇 배로 굴리나, 원본을 몇 행 읽나(§ PERSIST_INTERVALS, § SRC_ROW_CAP).
+ * ⚠ <60s(1초봉 등)엔 쓰지 않는다 — 영속 테이블이 없고 테이프에서 만든다(§ bucketTradesToCandles). */
+interface CandleGeo {
+  sec: number;
+  bucketMs: number;
+  srcCode: string;
+  ratio: number;
+  /** 원본 행 상한으로 줄인 목표 봉 수 */
+  limit: number;
+  srcLimit: number;
+  /** 원본이 1분봉이라 묶음(§ 닫힌 1분봉 묶음)도 읽는다 */
+  packed: boolean;
+  packLimit: number;
+}
+type PackRow = { bucket: number; bars: string };
+
+function candleGeo(sec: number, limit: number): CandleGeo {
+  // 저장하지 않는 인터벌은 **정수배가 되는 가장 큰 저장 인터벌**에서 굴려 만든다(§ PERSIST_INTERVALS).
+  // 예: 15m ← 1m 15개, 4h ← 1h 4개, 1w ← 1d 7개. 그만큼 원본 봉을 더 읽어야 하므로 limit 에 배수를 건다.
+  const src = [...PERSIST_INTERVALS].reverse().find(([, s]) => sec % s === 0) ?? PERSIST_INTERVALS[0];
+  const [srcCode, srcSec] = src;
+  const ratio = Math.max(1, Math.round(sec / srcSec));
+  // 원본 행 상한(§ SRC_ROW_CAP) 안에 들어가게 목표 봉 수를 줄인다.
+  limit = Math.max(1, Math.min(limit, Math.floor(SRC_ROW_CAP / ratio)));
+  const srcLimit = limit * ratio;
+  // 1분봉이 원본이면 묶음도 읽는다 — 묶음 한 행 = 한 시간치라 봉 srcLimit 개에 행 srcLimit/60 개면 된다(+여유 2).
+  return { sec, bucketMs: sec * 1000, srcCode, ratio, limit, srcLimit, packed: srcCode === PACK_SRC, packLimit: Math.ceil(srcLimit / PACK_BARS) + 2 };
+}
+
+/** 최신 페이지는 **요청한 목표 봉들이 걸친 구간만** 읽는다(2026-10-01) — LIMIT 만 걸면 진행 중인 봉이 막 시작했어도 원본
+ * ratio×봉 수를 다 읽었다(30m 차트를 띄워 두면 1초마다 90행 = 한 사람이 14시간이면 하루 읽기 한도). 구간 하한을 두면 진행 중 봉은
+ * 지금까지 닫힌 원본만큼만 읽는다(평균 절반 이하, 클라는 평소 1봉만 요청한다 — useTradingStore spotTick). */
+function latestWindowStart(g: CandleGeo, nowMs: number): number {
+  return (Math.floor(nowMs / g.bucketMs) - (g.limit - 1)) * g.bucketMs;
+}
+/** 최신 페이지의 **테이블** 읽기 — 분 단위 행(+ 1분봉이면 묶음). 진행 중 봉·대기 묶음은 테이블이 아니라 봇 상태 행에 있다. */
+function latestTableStmts(env: Env, pair: string, g: CandleGeo, windowStart: number): D1PreparedStatement[] {
+  const stmts = [
+    env.DB.prepare(`SELECT ${CANDLE_COLS} FROM spot_candles WHERE pair = ? AND interval = ? AND bucket >= ? ORDER BY bucket DESC LIMIT ?`).bind(
+      pair,
+      g.srcCode,
+      windowStart,
+      g.srcLimit,
+    ),
+  ];
+  if (g.packed) {
+    stmts.push(
+      env.DB.prepare('SELECT bucket, bars FROM spot_candle_packs WHERE pair = ? AND interval = ? AND bucket >= ? ORDER BY bucket DESC LIMIT ?').bind(
+        pair,
+        g.srcCode,
+        packBucketOf(windowStart),
+        g.packLimit,
+      ),
+    );
+  }
+  return stmts;
+}
+/** latestTableStmts 의 결과(같은 순서) + 상태 행의 진행 중 봉·대기 묶음 → 원본 봉(시간 오름차순). ⚠ 둘은 **같은 시점**이어야 한다
+ * (같은 batch, 또는 그 사이 테이블에 아무도 안 썼다 — § MarketTick.tablesFresh). 다르면 넘어가는 중인 봉을 두 번 세거나 놓친다. */
+function assembleLatest(g: CandleGeo, res: D1Result[], live: LiveBars, pack: string | null | undefined, windowStart: number): CandleRow[] {
+  const rows = res[0].results as CandleRow[];
+  const packs = g.packed ? (res[1].results as PackRow[]) : [];
+  return assembleSourceBars(rows, packs, g.packed ? pack : null, live[g.srcCode], windowStart, Infinity);
+}
+
+/**
+ * 통합 폴링(§ state.ts `?tick=`)용 최신 캔들(2026-12-09) — 테이블 읽기 문장을 **먼저 내주고**(봇 상태 행과 같은 batch 로 읽힌다,
+ * § runMarketMakerWith) 그 결과와 그 요청의 봇 스냅샷(진행 중 봉·대기 묶음·테이프)으로 봉을 만든다. 결과는
+ * `loadSpotCandles(…, limit)` 과 같다. 미리 읽은 걸 못 믿으면(`fresh` false — 봇 커밋이 테이블을 건드렸거나 sweep 이 유저 체결을 냈다,
+ * 스냅샷이 없다, batch 가 깨졌다) 예전처럼 직접 읽는다.
+ */
+export function latestCandlePlan(env: Env, pair: string, intervalCode: string, limit: number) {
+  const sec = intervalSecFromCode(intervalCode);
+  const fallback = (ctx: TickCtx | undefined) => loadSpotCandles(env, pair, intervalCode, limit, undefined, ctx);
+  if (sec < 60) {
+    // 1초봉 등 — 테이블이 없다. 테이프 전체를 손에 쥐었으면(§ TickCtx.tapeJson) 읽을 게 없다.
+    return {
+      stmts: [] as D1PreparedStatement[],
+      finish: async (_res: D1Result[] | null, ctx: TickCtx | undefined, _fresh: boolean): Promise<SpotCandleOut[]> =>
+        ctx?.tapeJson != null ? fillEmptyBars(bucketTapeToCandles(ctx.tapeJson, sec * 1000, limit), sec, limit, Date.now()) : fallback(ctx),
+    };
+  }
+  const g = candleGeo(sec, limit);
+  const windowStart = latestWindowStart(g, Date.now());
+  return {
+    stmts: latestTableStmts(env, pair, g, windowStart),
+    finish: async (res: D1Result[] | null, ctx: TickCtx | undefined, fresh: boolean): Promise<SpotCandleOut[]> => {
+      if (!res || !fresh || !ctx?.live) return fallback(ctx);
+      const page = await finishCandlePage(env, pair, g, assembleLatest(g, res, ctx.live, ctx.pack, windowStart), true, -Infinity, undefined, ctx.tapeJson);
+      return fillEmptyBars(page.candles, sec, limit, Date.now()); // § loadSpotCandlesPage — 최신 페이지만
+    },
+  };
+}
+
 async function readSpotCandlesPage(
   env: Env,
   pair: string,
@@ -643,63 +741,29 @@ async function readSpotCandlesPage(
   ctx: CandleCtx | null | undefined,
 ): Promise<{ candles: SpotCandleOut[]; more: boolean }> {
   const sec = intervalSecFromCode(intervalCode);
-  const bucketMs = sec * 1000;
   // ⚠ 1s 등 <60s 는 영속 테이블이 없어(최신 거래 버킷팅) 과거 페이지가 존재하지 않는다 —
   // endTime 이 오면 빈 배열을 돌려줘서 클라가 "더 없음"으로 확정하게 한다(무한 재시도 방지).
-  if (sec < 60) return { candles: endTimeMs ? [] : await bucketTradesToCandles(env, pair, bucketMs, limit), more: false };
+  if (sec < 60) return { candles: endTimeMs ? [] : await bucketTradesToCandles(env, pair, sec * 1000, limit), more: false };
 
-  // 저장하지 않는 인터벌은 **정수배가 되는 가장 큰 저장 인터벌**에서 굴려 만든다(§ PERSIST_INTERVALS).
-  // 예: 15m ← 1m 15개, 4h ← 1h 4개, 1w ← 1d 7개. 그만큼 원본 봉을 더 읽어야 하므로 limit 에 배수를 건다.
-  const src = [...PERSIST_INTERVALS].reverse().find(([, s]) => sec % s === 0) ?? PERSIST_INTERVALS[0];
-  const [srcCode, srcSec] = src;
-  const ratio = Math.max(1, Math.round(sec / srcSec));
-  // 원본 행 상한(§ SRC_ROW_CAP) 안에 들어가게 목표 봉 수를 줄인다.
-  limit = Math.max(1, Math.min(limit, Math.floor(SRC_ROW_CAP / ratio)));
-  const srcLimit = limit * ratio;
-  // 1분봉이 원본이면 묶음도 읽는다(§ 닫힌 1분봉 묶음) — 묶음 한 행 = 한 시간치라 봉 srcLimit 개에 행 srcLimit/60 개면 된다(+여유 2).
-  const packed = srcCode === PACK_SRC;
-  const packLimit = Math.ceil(srcLimit / PACK_BARS) + 2;
-  type PackRow = { bucket: number; bars: string };
+  const g = candleGeo(sec, limit);
+  const { srcCode, srcLimit, packed, packLimit } = g;
   type StateRow = { live_json?: string | null; pack_json: string | null };
 
   let asc: CandleRow[];
   let more: boolean;
   let cover = -Infinity; // 과거 페이지: 이 시각부터는 원본 봉이 빠짐없이 모였다(그 앞은 읽기 상한에 잘렸을 수 있다)
   if (!endTimeMs) {
-    // ── 최신 페이지 ── **요청한 목표 봉들이 걸친 구간만** 읽는다(2026-10-01) — LIMIT 만 걸면 진행 중인 봉이 막 시작했어도 원본
-    // ratio×봉 수를 다 읽었다(30m 차트를 띄워 두면 1초마다 90행 = 한 사람이 14시간이면 하루 읽기 한도). 구간 하한을 두면 진행 중 봉은
-    // 지금까지 닫힌 원본만큼만 읽는다(평균 절반 이하, 클라는 평소 1봉만 요청한다 — useTradingStore spotTick).
-    const windowStart = (Math.floor(Date.now() / bucketMs) - (limit - 1)) * bucketMs;
+    // ── 최신 페이지 ── 요청한 목표 봉들이 걸친 구간만(§ latestWindowStart).
+    const windowStart = latestWindowStart(g, Date.now());
     // ⚠ 진행 중 봉·대기 묶음은 테이블이 아니라 봇 상태 행에 있다. 통합 폴링(`?tick=`)에선 봇 틱이 방금 읽고 쓴 값을 그대로 받고
     // (§ TickCtx — 같은 요청에서 같은 행을 두 번 읽지 않는다), 아니면 여기서 **같은 batch 로** 읽는다(한 트랜잭션이라 "넘기는 중간"을
     // 보지 않는다 — 예전엔 두 조회가 따로라 그 사이 봉이 테이블로 넘어가면 그 봉을 두 번 셌다).
-    const stmts: D1PreparedStatement[] = [
-      env.DB.prepare(`SELECT ${CANDLE_COLS} FROM spot_candles WHERE pair = ? AND interval = ? AND bucket >= ? ORDER BY bucket DESC LIMIT ?`).bind(
-        pair,
-        srcCode,
-        windowStart,
-        srcLimit,
-      ),
-    ];
-    if (packed) {
-      stmts.push(
-        env.DB.prepare('SELECT bucket, bars FROM spot_candle_packs WHERE pair = ? AND interval = ? AND bucket >= ? ORDER BY bucket DESC LIMIT ?').bind(
-          pair,
-          srcCode,
-          packBucketOf(windowStart),
-          packLimit,
-        ),
-      );
-    }
+    const stmts = latestTableStmts(env, pair, g, windowStart);
     const known = ctx?.live ? ctx : null;
     if (!known) stmts.push(env.DB.prepare('SELECT live_json, pack_json FROM spot_bot_state WHERE id = ?').bind(pair));
     const res = await env.DB.batch(stmts);
-    const rows = res[0].results as CandleRow[];
-    const packs = packed ? (res[1].results as PackRow[]) : [];
     const stateRow = known ? null : ((res[res.length - 1].results[0] as StateRow | undefined) ?? null);
-    const live = (known ? known.live! : parseLive(stateRow?.live_json))[srcCode];
-    const pending = packed ? (known ? known.pack : stateRow?.pack_json) : null;
-    asc = assembleSourceBars(rows, packs, pending, live, windowStart, Infinity);
+    asc = assembleLatest(g, res, known ? known.live! : parseLive(stateRow?.live_json), known ? known.pack : stateRow?.pack_json, windowStart);
     more = true;
   } else {
     // ── 과거 페이지 ── endTimeMs "이전" 봉만(차트에서 왼쪽으로 스크롤할 때 이어 받는다). 진행 중 봉은 관계없다.
@@ -736,6 +800,22 @@ async function readSpotCandlesPage(
     asc = assembleSourceBars(rows, packs, pending, undefined, Math.max(cover, floor), endTimeMs);
     more = Number.isFinite(cover); // 하한(floor)까지 다 읽었으면 -Infinity 그대로 → 더 없음
   }
+  return finishCandlePage(env, pair, g, asc, more, cover, endTimeMs);
+}
+
+/** 원본 봉(시간 오름차순) → 응답 봉(목표 인터벌로 롤업). 최신 페이지는 `more`=true·`cover`=-Infinity·`endTimeMs` 없음.
+ * `tapeJson` = 상태 행의 테이프를 이미 쥐고 있으면(§ TickCtx) — 원본이 하나도 없을 때의 폴백이 다시 읽지 않게. */
+async function finishCandlePage(
+  env: Env,
+  pair: string,
+  g: CandleGeo,
+  asc: CandleRow[],
+  more: boolean,
+  cover: number,
+  endTimeMs: number | undefined,
+  tapeJson?: string | null,
+): Promise<{ candles: SpotCandleOut[]; more: boolean }> {
+  const { srcLimit, ratio, bucketMs, limit } = g;
   if (asc.length > srcLimit) {
     asc = asc.slice(-srcLimit);
     if (endTimeMs) {
@@ -745,7 +825,10 @@ async function readSpotCandlesPage(
   }
   // 과거 페이지 요청인데 결과가 없으면 진짜로 더 없는 것 — 거래 버킷팅 폴백으로 최신 구간을
   // 돌려주면 클라가 "받았다"고 착각해 같은 구간을 무한히 다시 붙인다.
-  if (asc.length === 0) return { candles: endTimeMs ? [] : await bucketTradesToCandles(env, pair, bucketMs, limit), more: false };
+  if (asc.length === 0) {
+    if (endTimeMs) return { candles: [], more: false };
+    return { candles: tapeJson != null ? bucketTapeToCandles(tapeJson, bucketMs, limit) : await bucketTradesToCandles(env, pair, bucketMs, limit), more: false };
+  }
   if (ratio === 1) {
     return {
       candles: asc.map((r) => ({
@@ -821,7 +904,7 @@ function emptyBook(): BotBook {
 
 /** 저장된 JSON → 사다리. 컬럼이 비었거나(마이그레이션 직후) 깨졌으면 빈 호가창으로 떨어진다 —
  * 빈 호가창이어도 시장가는 합성 흡수로 체결되고 지정가는 대기하므로, 다음 재호가(<1초)면 복구된다. */
-function parseBook(json: string | null | undefined): BotBook {
+export function parseBook(json: string | null | undefined): BotBook {
   if (!json) return emptyBook();
   try {
     const o = JSON.parse(json) as { o?: string; b?: [number, number][]; a?: [number, number][] };
@@ -1116,7 +1199,12 @@ export interface TickCtx {
    * 있으면**(체결이 안 나도) null 이 되는데, 그걸 헤더에 쓰면 대기 주문이 있는 동안 현재가가 봉 종가(마지막
    * 체결가 = bid/ask)로 떨어져 3초마다 오는 mark 와 번갈아 깜빡인다. 낡아도 최대 한 폴링(1초)이다. */
   mark: number | null;
+  /** 테이프 전체(링 버퍼 JSON 문자열, `live` 와 같은 시점) — 1초봉 등 <60s 캔들을 다시 읽지 않고 만든다(§ latestCandlePlan). null = 모른다. */
+  tapeJson: string | null;
 }
+
+/** "아무것도 모른다" — 받는 쪽은 전부 직접 읽는다. */
+const unknownCtx = (): TickCtx => ({ book: null, tape: null, pendings: null, live: null, pack: null, ref: null, mark: null, tapeJson: null });
 
 /** 대기 지정가 목록 → 가격대별 합계(봇의 "유저 벽" 판정용). 예전엔 이걸 SQL `GROUP BY` 로 따로 읽었다.
  * `readyAt` = 그 가격대에서 **가장 먼저 다시 체결될 수 있는 시각**(부분 체결된 주문은 § PARTIAL_FILL_COOLDOWN_MS 뒤) —
@@ -2929,10 +3017,9 @@ async function runBotTicks(
   ref0: number,
   ticks: number,
   wantCtx = true,
-  preloaded?: PendingLite[], // 호출자가 이미 읽은 이 페어의 대기 주문(§ runMarketMakerBursts) — 있으면 다시 안 읽는다
-): Promise<{ path: number[]; ctx: TickCtx }> {
-  const nothing: TickCtx = { book: null, tape: null, pendings: null, live: null, pack: null, ref: null, mark: null };
-  if (ticks <= 0) return { path: [], ctx: nothing };
+  preloaded?: PendingLite[], // 호출자가 이미 읽은 이 페어의 대기 주문(§ runMarketMakerBursts·runMarketMakerWith) — 있으면 다시 안 읽는다
+): Promise<BotTicksOut> {
+  if (ticks <= 0) return { path: [], ctx: unknownCtx(), committed: false, tablesFresh: false, touched: false };
   // ⚠ 상태 행이 아직 없으면 먼저 만든다 — 아래 커밋은 `last_run` 가드가 붙은 UPDATE 라 행이 없으면
   // 0행이 되어 봇이 영원히 시작하지 못한다(가상 코인을 새로 개설한 직후가 정확히 그 상태다).
   if (!row) {
@@ -3017,7 +3104,7 @@ async function runBotTicks(
     px = r.px;
     path.push(roundOx(r.px)); // 트리거는 D1 의 ref_price 와 같은 반올림 값(체결 가능한 가격 — 벽 안)으로 판정한다
   }
-  if (!book) return { path, ctx: { book: null, tape: null, pendings, live: null, pack: null, ref: null, mark: null } };
+  if (!book) return { path, ctx: { ...unknownCtx(), pendings }, committed: false, tablesFresh: false, touched: false };
 
   const stmts: D1PreparedStatement[] = [];
   // 닫힌 버킷을 넘긴다(진행 중 버킷은 아래 상태 행에 그대로 남아 조회 때 병합된다).
@@ -3129,7 +3216,7 @@ async function runBotTicks(
   // 커밋이 0행이면 그 사이 다른 요청(폴링·cron)이 같은 상태에서 먼저 커밋한 것 -> 이번 틱은 없던 일이다.
   // 지나온 가격 경로도 빈 배열로 돌려야 한다: 커밋되지 않은 가격으로 트리거를 판정하면(cron 이 이
   // 반환값을 쓴다) 실제로 존재한 적 없는 딥/스파이크로 조건부·SL/TP 가 체결된다.
-  if (res[res.length - 1]?.meta.changes !== 1) return { path: [], ctx: { book: null, tape: null, pendings, live: null, pack: null, ref: null, mark: null } };
+  if (res[res.length - 1]?.meta.changes !== 1) return { path: [], ctx: { ...unknownCtx(), pendings }, committed: false, tablesFresh: false, touched: false };
 
   // 방금 깐 유동성에 대기 중 유저 지정가를 walking 매칭(호가 역전/크로스 즉시 체결, 벽 소비 포함).
   // ⚠ 틱마다가 아니라 **커밋 뒤 한 번** — 호가창은 이 커밋으로 한 번 바뀌므로 그 이상은 낭비였다
@@ -3143,13 +3230,44 @@ async function runBotTicks(
   // ⚠ sweep 이 체결을 냈으면 사다리·대기목록은 이미 낡았고(호출자가 다시 읽는다) 기준가도 그 체결로
   // 옮겨갔다 → 둘 다 버린다. **진행 중 캔들(live)과 대기 묶음(pack)만은 그대로 유효하다** — 체결은 `spot_candles` 에
   // 직접 쓰지 이 칸들을 건드리지 않고, 그 테이블 쪽은 어차피 조회할 때 새로 읽기 때문이다.
-  if (!wantCtx) return { path, ctx: nothing }; // cron — 호가창을 그릴 사람이 없다
+  if (!wantCtx) return { path, ctx: unknownCtx(), committed: true, tablesFresh: false, touched }; // cron — 호가창을 그릴 사람이 없다
   return {
     path,
+    // ⚠ sweep 이 체결을 냈으면 테이프에도 그 유저 프린트가 붙었다 → 손에 든 테이프 전체(tapeJson)도 낡았다.
     ctx: touched
-      ? { book: null, tape: null, pendings: null, live, pack: pack.pending, ref: null, mark: roundOx(px) }
-      : { book, tape: displayTape(tapeJson), pendings, live, pack: pack.pending, ref: roundOx(px), mark: roundOx(px) },
+      ? { book: null, tape: null, pendings: null, live, pack: pack.pending, ref: null, mark: roundOx(px), tapeJson: null }
+      : { book, tape: displayTape(tapeJson), pendings, live, pack: pack.pending, ref: roundOx(px), mark: roundOx(px), tapeJson },
+    committed: true,
+    // 캔들 테이블을 건드린 건 이 커밋의 flush(닫힌 1h·1d 봉, 한 시간치 1분봉 묶음)와 sweep 의 유저 체결뿐이다 — 둘 다 없었으면
+    // 커밋 전에 읽은 테이블이 곧 지금 테이블이다(커밋이 이겼다 = 그 사이 이 페어에 다른 쓰기가 없었다, § BotCommitGuard).
+    tablesFresh: flushed === 0 && !touched,
+    touched,
   };
+}
+
+/** runBotTicks 의 결과. `tablesFresh` = 이 실행 뒤에도 **커밋 전에 읽은 캔들 테이블**(spot_candles·spot_candle_packs)이 그대로인가
+ * (§ runMarketMakerWith — 호출자가 봇 상태 행과 같은 batch 로 미리 읽어 둔 캔들을 그대로 써도 되나). `touched` = 재호가 sweep 이
+ * 대기 지정가를 매칭했다(체결이 났을 수 있다 — 잔고·포지션·주문·테이프·캔들이 바뀌었을 수 있다). */
+interface BotTicksOut {
+  path: number[];
+  ctx: TickCtx;
+  /** 커밋이 이겼다(경합에서 졌거나 틱이 없었으면 false — 그 사이 다른 요청이 무엇을 썼는지 모른다). */
+  committed: boolean;
+  tablesFresh: boolean;
+  touched: boolean;
+}
+
+/** 통합 폴링 한 번의 봇 몫(§ runMarketMakerWith). */
+export interface MarketTick {
+  ctx: TickCtx;
+  /** 호출자가 같이 읽어 달라고 넘긴 문장들의 결과(넘긴 순서 그대로). null = 못 읽었다(batch 실패) → 호출자가 직접 읽는다. */
+  extra: D1Result[] | null;
+  /** `extra` 로 미리 읽은 **캔들 테이블**(spot_candles·spot_candle_packs)이 `ctx.live`·`ctx.pack` 과 같은 시점의 것인가 — 틱이 없었으면
+   * 같은 batch(한 트랜잭션)라 true, 틱이 있었으면 커밋이 테이블을 건드리지 않았을 때만(§ BotTicksOut.tablesFresh). */
+  tablesFresh: boolean;
+  /** `extra` 로 미리 읽은 **계정 데이터**를 그대로 써도 되나 — 이 요청의 재호가 sweep 이 대기 지정가를 매칭했거나(누구의 잔고·포지션이든
+   * 바뀌었을 수 있다) 커밋이 경합에서 졌으면(이긴 쪽이 sweep 했을 수 있다) false. */
+  accountFresh: boolean;
 }
 
 /** 폴링(유저 접속) 시 호출 — 재호가 게이트를 통과할 때만 한 틱을 돈다.
@@ -3158,30 +3276,68 @@ async function runBotTicks(
  * 이걸 `loadSpotMarket` 에 그대로 넘겨 상태 행과 대기 주문을 다시 읽지 않게 한다 — 게이트에 막힌
  * 폴링(가장 흔한 경로)도 여기서 읽은 행 하나로 호가창까지 그려진다. */
 export async function runMarketMaker(env: Env, pair: string): Promise<TickCtx> {
+  return (await runMarketMakerWith(env, pair)).ctx;
+}
+
+/**
+ * runMarketMaker 의 본체 — `extra`(호출자의 읽기 문장)를 **봇 상태 행과 같은 batch 로** 읽어 준다(2026-12-09).
+ *
+ * ⚠⚠ 왜(2026-12-09 "호가·체결이 2~3초 주기로 느리다" 제보): D1 primary 는 서울(ICN)이고 함수는 접속한 엣지에서 돈다. 그날 한국 트래픽이
+ * 홍콩(HKG) 대신 싱가포르(SIN) 엣지로 가서 DB 왕복 한 번이 ~200ms 가 됐는데(함수 소요 p50 0.28s → 1.04s, CPU 는 그대로 4~6ms),
+ * `?tick=` 하나가 상태 행 → 이 페어 대기 주문 → 커밋 → (캔들 ‖ 계정 읽기 → 응답 읽기) 로 **4~5번 차례로** 오가고 있었다.
+ * 지금은 읽기 전부(상태 행 · 이 페어 대기 주문 · 낡았으면 계량기 · 호출자의 캔들·계정 읽기)가 **한 번**이고, 틱이 있으면 커밋 한 번이
+ * 더해진다 = **2번**. 미리 읽은 걸 못 믿게 되면(`tablesFresh`/`accountFresh` false) 호출자가 예전처럼 다시 읽는다 — 그 경우만 3~4번.
+ * ⚠ batch 는 문장이 몇 개든 D1 호출 1회다(§6 실측) — 읽는 행 수는 예전과 같다(같은 것을 따로 읽던 걸 한 번에 읽을 뿐).
+ */
+export async function runMarketMakerWith(env: Env, pair: string, extra: D1PreparedStatement[] = []): Promise<MarketTick> {
   // 상장 전(§ _shared VIRTUAL_LISTINGS)엔 시장이 없다 — 상태 행도 읽지 않는다(호출자는 null 을 "모른다"로 받아 빈 호가창을 그린다).
-  if (!isListed(pair)) return { book: null, tape: null, pendings: null, live: null, pack: null, ref: null, mark: null };
-  const row = await env.DB.prepare(`SELECT ${BOT_STATE_COLS} FROM spot_bot_state WHERE id = ?`)
-    .bind(pair)
-    .first<BotStateRow>();
+  if (!isListed(pair)) return { ctx: unknownCtx(), extra: null, tablesFresh: false, accountFresh: false };
+  // 계량기는 게이트를 통과한 틱만 보지만(§ autoWritesBlocked) 캐시가 낡았을 때(isolate 당 분마다 한 번)는 여기 얹어 왕복을 아낀다.
+  const wantMeter = meterStale();
+  let row: BotStateRow | null;
+  let pendings: PendingLite[] | null = null;
+  let extraRes: D1Result[] | null = null;
+  try {
+    const res = await env.DB.batch([
+      env.DB.prepare(`SELECT ${BOT_STATE_COLS} FROM spot_bot_state WHERE id = ?`).bind(pair),
+      // 벽 판정 · 재호가 sweep · 호가창 표시가 이 한 번을 같이 쓴다(§ runBotTicks preloaded, § loadSpotMarket ctx.pendings)
+      env.DB.prepare('SELECT id, user_id, side, limit_price AS price, size, reduce_only, last_fill_at FROM pending_orders WHERE symbol=?').bind(pair),
+      ...(wantMeter ? [meterReadStmt(env)] : []),
+      ...extra,
+    ]);
+    row = (res[0].results[0] as BotStateRow | undefined) ?? null;
+    pendings = res[1].results as PendingLite[];
+    if (wantMeter) primeMeter((res[2].results[0] as { rows_est?: number } | undefined)?.rows_est);
+    extraRes = res.slice(wantMeter ? 3 : 2);
+  } catch (e) {
+    // 묶은 읽기가 깨졌다고(옛 DB 의 테이블·컬럼 누락 등) 시장이 서면 안 된다 — 상태 행만 따로 읽고, 나머지는 각자 읽는다(예전 경로).
+    console.error(`[ox64] runMarketMaker(${pair}) batch read failed — 따로 읽는다:`, e instanceof Error ? e.message : e);
+    row = await env.DB.prepare(`SELECT ${BOT_STATE_COLS} FROM spot_bot_state WHERE id = ?`).bind(pair).first<BotStateRow>();
+  }
   const now = Date.now();
   const last = row?.last_run ?? 0;
 
-  // 게이트에 막혔거나 예산이 걸렸으면 틱은 없지만 **방금 읽은 행이 곧 현재 시장**이라 그대로 넘긴다
-  // (대기 주문은 안 읽었으므로 pendings=null → 호가창 쪽에서만 읽는다). 틱을 도는 경우엔 runBotTicks 가 같은 행을
-  // 다시 푸므로 여기선 필요할 때만 푼다(CPU — § runBotTicks).
-  const asRead = (): TickCtx => ({
-    book: parseBook(row?.book_json),
-    tape: displayTape(row?.tape_json), // 체결 목록에 쓰는 만큼만(§ displayTape)
-    pendings: null,
-    live: parseLive(row?.live_json),
-    pack: row?.pack_json ?? null,
-    ref: row?.ref_price ?? null,
-    mark: row?.ref_price ?? null,
+  // 게이트에 막혔거나 예산이 걸렸으면 틱은 없지만 **방금 읽은 행이 곧 현재 시장**이라 그대로 넘긴다(같은 batch 의 대기 주문까지).
+  // 틱을 도는 경우엔 runBotTicks 가 같은 행을 다시 푸므로 여기선 필요할 때만 푼다(CPU — § runBotTicks).
+  const asRead = (): MarketTick => ({
+    ctx: {
+      book: parseBook(row?.book_json),
+      tape: displayTape(row?.tape_json), // 체결 목록에 쓰는 만큼만(§ displayTape)
+      pendings,
+      live: parseLive(row?.live_json),
+      pack: row?.pack_json ?? null,
+      ref: row?.ref_price ?? null,
+      mark: row?.ref_price ?? null,
+      tapeJson: row?.tape_json ?? null,
+    },
+    extra: extraRes,
+    tablesFresh: true, // 상태 행과 미리 읽은 테이블이 같은 batch(한 트랜잭션)다
+    accountFresh: true,
   });
   const gate = BOT_TICK_MIN_MS + Math.random() * (BOT_TICK_MAX_MS - BOT_TICK_MIN_MS);
-  if (now - last < gate) return asRead(); // 재호가 주기 전 — 아무것도 안 함(가장 흔한 경로: state read 1회뿐)
+  if (now - last < gate) return asRead(); // 재호가 주기 전 — 아무것도 안 함(읽기 batch 1회뿐)
   // ⚠ 이번 달 D1 쓰기 예산을 넘겼으면 봇을 돌리지 않는다(§ _budget.ts) — 시장이 멈추는 건 아프지만
-  // 예상 못 한 청구서보다는 낫다. 게이트를 통과한 틱에서만 물어보므로 조회가 폴링마다 늘지 않는다.
+  // 예상 못 한 청구서보다는 낫다. 계량값은 위 batch 가 캐시를 채웠으므로(낡았을 때) 여기서 D1 을 다시 읽지 않는다.
   if (await autoWritesBlocked(env, 'bot')) return asRead();
 
   // ⚠ 선점(claim)용 UPDATE 는 없다 — 커밋 자체가 `last_run` 가드로 선점을 겸한다(§ runBotTicks 커밋).
@@ -3191,7 +3347,8 @@ export async function runMarketMaker(env: Env, pair: string): Promise<TickCtx> {
   // 틱은 메모리에서 돌고 커밋은 한 번이라 **D1 쿼리·쓰기는 틱 수와 무관**하다. CPU 는 틱 수에 비례하지만
   // 따라잡는 중간 틱은 사다리를 건너뛰어 가볍다(§ LadderDebt — 무료 플랜 10ms 는 Pages Functions 에도 걸린다).
   const ticks = last > 0 ? clamp(Math.ceil((now - last) / (TICK_REF_SEC * 1000)), 1, POLL_CATCHUP_MAX_TICKS) : 1;
-  return (await runBotTicks(env, pair, row, await resolveRef(env, pair, row), ticks)).ctx;
+  const out = await runBotTicks(env, pair, row, await resolveRef(env, pair, row), ticks, true, pendings ?? undefined);
+  return { ctx: out.ctx, extra: extraRes, tablesFresh: out.tablesFresh, accountFresh: out.committed && !out.touched };
 }
 
 /**
@@ -3388,16 +3545,22 @@ function crossesBook(book: BotBook, side: string, limitPrice: number): boolean {
 /** 이 대기 주문들 중 **지금 호가창과 크로스하는 것**의 id(2026-10-01). 사다리는 페어마다 한 번에 읽는다(문장 1개).
  * 트리거 평가(§ _trading runTriggers)가 안 걸릴 주문까지 매칭 함수(주문·포지션·요율·사다리를 각자 다시 읽는다)를
  * 부르지 않게 거르는 용도다 — 대기 주문 몇 개로 요청당 쿼리 50 을 넘기던 경로. */
-export async function crossingOxPendings(env: Env, pendings: PendingRow[]): Promise<Set<string>> {
+export async function crossingOxPendings(env: Env, pendings: PendingRow[], known?: Record<string, BotBook>): Promise<Set<string>> {
   const out = new Set<string>();
   const pairs = [...new Set(pendings.map((p) => p.symbol).filter((s) => isVirtualSymbol(s)))];
   if (pairs.length === 0) return out;
-  const rows = (
-    await env.DB.prepare(`SELECT id, book_json FROM spot_bot_state WHERE id IN (${pairs.map(() => '?').join(',')})`)
-      .bind(...pairs)
-      .all<{ id: string; book_json: string | null }>()
-  ).results;
-  const books = new Map(rows.map((r) => [r.id, parseBook(r.book_json)]));
+  // 호출자가 이미 쥔 사다리(통합 폴링이 방금 커밋한 것 — § _trading scanTriggers opts.books)는 다시 읽지 않는다. 미리 거르는 용도라
+  // 조금 낡아도 안전하다(실제 매칭은 사다리를 새로 읽는다).
+  const books = new Map<string, BotBook>(Object.entries(known ?? {}).filter(([id]) => pairs.includes(id)));
+  const unread = pairs.filter((id) => !books.has(id));
+  if (unread.length) {
+    const rows = (
+      await env.DB.prepare(`SELECT id, book_json FROM spot_bot_state WHERE id IN (${unread.map(() => '?').join(',')})`)
+        .bind(...unread)
+        .all<{ id: string; book_json: string | null }>()
+    ).results;
+    for (const r of rows) books.set(r.id, parseBook(r.book_json));
+  }
   for (const p of pendings) {
     const book = books.get(p.symbol);
     if (book && crossesBook(book, p.side, p.limit_price)) out.add(p.id);
@@ -3601,6 +3764,44 @@ export async function matchLimitPendingAgainstBook(env: Env, pendingId: string, 
   return (await guardedBatch(env, stmts)) ? filled : 0;
 }
 
+/** 시장가 체결 준비의 읽기 넷(순서 = matchMarketOxOrder) — 이 심볼 포지션 · 내 잔고·요율 · 봇 사다리(기준가·적정가와 같은 행) · 봇 거래대금.
+ * 주문 경로는 이걸 트리거 점검의 읽기 batch 에 같이 실어 미리 읽는다(§ _trading TriggerScan.extra, 2026-12-09 — DB 왕복 하나가 준다). */
+export function marketOrderReadStmts(env: Env, uid: string, pair: string): D1PreparedStatement[] {
+  return [
+    env.DB.prepare('SELECT * FROM positions WHERE user_id = ? AND symbol = ? ORDER BY opened_at').bind(uid, pair),
+    env.DB.prepare('SELECT balance, total_volume FROM users WHERE id=?').bind(uid),
+    // 기준가·적정가와 **봇 사다리를 같은 한 행에서** 함께 읽는다(예전엔 호가창을 따로 SELECT 했다).
+    env.DB.prepare(`SELECT ref_price, anchor, ${BOOK_COLS} FROM spot_bot_state WHERE id=?`).bind(pair),
+    env.DB.prepare(BOT_VOL_SQL).bind(...BOT_USER_IDS),
+  ];
+}
+
+/** 청산 준비의 읽기 셋(순서 = closePositionAgainstBook) — 내 요율 · 봇 사다리(기준가·적정가와 같은 행) · 봇 거래대금.
+ * 페어 대신 포지션 id 로 주면 그 포지션의 페어를 서브쿼리로 고른다 — 주문 경로가 포지션을 읽기도 전에 같은 batch 로 미리 읽을 때(§ order.ts close). */
+export function closeReadStmts(env: Env, uid: string, by: { pair: string } | { positionId: string }): D1PreparedStatement[] {
+  return [
+    env.DB.prepare('SELECT total_volume FROM users WHERE id = ?').bind(uid),
+    'pair' in by
+      ? env.DB.prepare(`SELECT ref_price, anchor, ${BOOK_COLS} FROM spot_bot_state WHERE id=?`).bind(by.pair)
+      : env.DB.prepare(
+          `SELECT ref_price, anchor, ${BOOK_COLS} FROM spot_bot_state WHERE id = (SELECT symbol FROM positions WHERE id = ? AND user_id = ?)`,
+        ).bind(by.positionId, uid),
+    env.DB.prepare(BOT_VOL_SQL).bind(...BOT_USER_IDS),
+  ];
+}
+
+/** 체결 함수(matchMarketOxOrder · closePositionAgainstBook)의 왕복 줄이기 입출력(2026-12-09 — DB 는 서울, 함수는 접속한 엣지라 왕복 한 번이
+ * 50~200ms 고 주문의 지연은 곧 왕복 수다, §6).
+ * - pre  = 위 읽기(marketOrderReadStmts / closeReadStmts)를 호출자가 **미리** 읽은 결과 — 있으면 다시 안 읽는다.
+ *          ⚠ 읽은 뒤 이 요청이 아무것도 쓰지 않았을 때만 넘길 것(§ _trading TriggerScan.extra 가 그 판정을 한다). 다른 요청이 그 사이
+ *          바꾼 것은 체결 batch 의 가드(선점·잔고)가 예전과 똑같이 막는다 — 사다리는 원래 best-effort 다.
+ * - tail = 체결 batch **맨 끝**에 붙일 읽기(§ _shared stateReadStmts) — 쓰기 직후의 계정 상태를 같은 왕복에 받는다(결과 = 반환의 `tail`).
+ *          가드에 걸려 되돌려지면 null. */
+export interface FillIO {
+  pre?: D1Result[] | null;
+  tail?: D1PreparedStatement[];
+}
+
 /**
  * OX 시장가 주문 — 봇 호가창을 가격 제한 없이 walking 하며 **호가에 있는 만큼만** 체결(잔량은 버림 = IOC).
  * 증거금은 실제 체결가 기준으로 차감(잔고 부족하면 감당 가능한 만큼만). 체결 총량 반환.
@@ -3621,6 +3822,7 @@ export async function matchMarketOxOrder(
   extra?: (filled: number) => D1PreparedStatement[],
   /** 가격 상한(매수)·하한(매도) — 주면 그보다 불리한 호가는 안 먹는다. marketable 지정가의 "즉시 체결 몫"(§ order.ts placeLimitLegs)용. */
   limitPrice: number | null = null,
+  io: FillIO = {},
 ): Promise<{
   filled: number;
   avgPrice: number;
@@ -3629,6 +3831,8 @@ export async function matchMarketOxOrder(
   reduced: number; // 반대 포지션에서 줄인 수량(원웨이)
   opened: number; // 새로 열거나 같은 방향에 합친 수량
   closedSide: string | null;
+  /** io.tail 의 결과(체결이 커밋됐을 때만) */
+  tail?: D1Result[] | null;
 }> {
   const isLong = side === 'long';
   const openMakerSide: 'buy' | 'sell' = isLong ? 'sell' : 'buy'; // 봇이 잡는 쪽(롱 진입이면 봇이 매도)
@@ -3641,14 +3845,10 @@ export async function matchMarketOxOrder(
   // ⚠⚠ 체결 준비에 필요한 읽기 넷(이 심볼 포지션 · 내 잔고·요율 · 봇 사다리 · 봇 거래대금)을 **batch 한 번**에(2026-11-20).
   // 예전엔 하나씩 차례로 읽어 DB 를 네 번 오갔다 — DB 는 서울(ICN)에 있고 함수는 접속한 엣지(홍콩·도쿄·미국 서부…)에서 돌아서,
   // 왕복 한 번이 50~150ms 다. 주문 한 건이 15~16번 오가 운영에서 ~2.7초였다("전부 청산이 안 먹힌다" 조사). 읽기끼리는 서로의
-  // 결과가 필요 없으므로 한 번에 보내도 값은 같다. 잔고와 요율은 같은 users 행이라 한 문장이다.
-  const [heldRes, meRes, stRes, botRes] = await env.DB.batch([
-    env.DB.prepare('SELECT * FROM positions WHERE user_id = ? AND symbol = ? ORDER BY opened_at').bind(uid, pair),
-    env.DB.prepare('SELECT balance, total_volume FROM users WHERE id=?').bind(uid),
-    // 기준가·적정가와 **봇 사다리를 같은 한 행에서** 함께 읽는다(예전엔 호가창을 따로 SELECT 했다).
-    env.DB.prepare(`SELECT ref_price, anchor, ${BOOK_COLS} FROM spot_bot_state WHERE id=?`).bind(pair),
-    env.DB.prepare(BOT_VOL_SQL).bind(...BOT_USER_IDS),
-  ]);
+  // 결과가 필요 없으므로 한 번에 보내도 값은 같다. 잔고와 요율은 같은 users 행이라 한 문장이다. 호출자가 트리거 점검과 같은 batch 로
+  // 미리 읽었으면 그걸 쓴다(§ FillIO.pre — 왕복이 하나 더 준다).
+  const [heldRes, meRes, stRes, botRes] =
+    io.pre && io.pre.length === 4 ? io.pre : await env.DB.batch(marketOrderReadStmts(env, uid, pair));
   const held = heldRes.results as PositionRow[];
   const { opp, same } = splitHeld(held, side);
   const effLev = same ? same.leverage : leverage; // 물타기 시 기존 레버리지 고정
@@ -3818,8 +4018,20 @@ export async function matchMarketOxOrder(
   }
   stmts.push(...(await botFillStmts(env, pair, makerFills, openMakerSide, now, botVol)));
   if (extra) stmts.push(...extra(filled));
-  if (!(await guardedBatch(env, stmts))) return none(net ? 'changed' : 'margin');
-  return { filled, avgPrice, short, reduced: net?.cut.size ?? 0, opened: oFilled, closedSide: net ? opp!.side : null };
+  // 응답용 읽기는 **맨 끝**에(§ FillIO.tail — 위 가드들보다 뒤라 판정에 끼지 않고, 쓰기 직후의 상태를 본다).
+  const tailAt = stmts.length;
+  if (io.tail) stmts.push(...io.tail);
+  const res = await guardedBatchResults(env, stmts);
+  if (!res) return none(net ? 'changed' : 'margin');
+  return {
+    filled,
+    avgPrice,
+    short,
+    reduced: net?.cut.size ?? 0,
+    opened: oFilled,
+    closedSide: net ? opp!.side : null,
+    tail: io.tail ? res.slice(tailAt) : null,
+  };
 }
 
 /**
@@ -3843,7 +4055,8 @@ async function closePositionAgainstBook(
   limitPrice: number | null,
   pending: PendingRow | null,
   aggressor: Aggressor = 'user',
-): Promise<{ filled: number; avgPrice: number; changed?: boolean }> {
+  io: FillIO = {},
+): Promise<{ filled: number; avgPrice: number; changed?: boolean; tail?: D1Result[] | null }> {
   const pair = pos.symbol; // 페어는 포지션 행에서 온다(호출부가 따로 넘기지 않는다)
   const closeTaker = pos.side === 'long' ? 'short' : 'long'; // 청산 방향(롱 청산=매도=short, 봇 매수호가 소비)
   const userSide: 'buy' | 'sell' = pos.side === 'long' ? 'sell' : 'buy'; // 유저가 실제로 사고파는 방향(롱 청산=매도)
@@ -3853,12 +4066,8 @@ async function closePositionAgainstBook(
   const marginPerUnit = pos.size > EPS ? pos.margin / pos.size : 0;
   // ── 1) 요율(이 청산 전체에 한 번만 확정 — 청크마다 다시 읽으면 체결 도중 등급이 바뀔 수 있다) · 봇 사다리(기준가·적정가와 같은
   //        한 행) · 봇 거래대금을 **batch 한 번**에 읽는다(2026-11-20, § matchMarketOxOrder 같은 이유 — DB 왕복 셋 → 하나).
-  //        사다리는 스냅샷으로 메모리에서 walking 한다(청크마다 왕복하지 않는다). ──
-  const [meRes, stRes, botRes] = await env.DB.batch([
-    env.DB.prepare('SELECT total_volume FROM users WHERE id = ?').bind(uid),
-    env.DB.prepare(`SELECT ref_price, anchor, ${BOOK_COLS} FROM spot_bot_state WHERE id=?`).bind(pair),
-    env.DB.prepare(BOT_VOL_SQL).bind(...BOT_USER_IDS),
-  ]);
+  //        사다리는 스냅샷으로 메모리에서 walking 한다(청크마다 왕복하지 않는다). 호출자가 미리 읽었으면 그걸 쓴다(§ FillIO.pre). ──
+  const [meRes, stRes, botRes] = io.pre && io.pre.length === 3 ? io.pre : await env.DB.batch(closeReadStmts(env, uid, { pair }));
   const closeFeeRate = vipOf((meRes.results[0] as { total_volume?: number } | undefined)?.total_volume ?? 0).rate;
   const st = stRes.results[0] as ({ ref_price: number; anchor: number } & BookRow) | undefined;
   const botVol = botVolMap(botRes.results);
@@ -3960,14 +4169,24 @@ async function closePositionAgainstBook(
   );
   stmts.push(...feeAccrualStmts(env, uid, pair, 'close', cost, closeFeeRate, closeFeeTotal, now, prints.length));
   stmts.push(...(await botFillStmts(env, pair, closeMakerFills, makerSide, now, botVol))); // 롱 청산이면 유저가 팔고 봇이 산다(makerSide='buy')
-  if (!(await guardedBatch(env, stmts))) return { filled: 0, avgPrice: 0, changed: true };
-  return { filled, avgPrice };
+  // 응답용 읽기는 **맨 끝**에(§ FillIO.tail).
+  const tailAt = stmts.length;
+  if (io.tail) stmts.push(...io.tail);
+  const res = await guardedBatchResults(env, stmts);
+  if (!res) return { filled: 0, avgPrice: 0, changed: true };
+  return { filled, avgPrice, tail: io.tail ? res.slice(tailAt) : null };
 }
 
 /** OX 시장가 청산 — 봇 호가창을 walking 하며 있는 물량만큼만 청산(매물 없으면 부분). order.ts close 액션과
- * SL/TP 발동(§ _trading runTriggers — 스탑-마켓)이 호출한다. */
-export function marketCloseOxPosition(env: Env, uid: string, pos: PositionRow, closeSize: number) {
-  return closePositionAgainstBook(env, uid, pos, closeSize, null, null);
+ * SL/TP 발동(§ _trading runTriggers — 스탑-마켓)이 호출한다. `io` = 주문 경로의 왕복 줄이기(§ FillIO). */
+export function marketCloseOxPosition(env: Env, uid: string, pos: PositionRow, closeSize: number, io: FillIO = {}) {
+  return closePositionAgainstBook(env, uid, pos, closeSize, null, null, 'user', io);
+}
+
+/** 방금 INSERT 한 지정가 청산 주문을 바로 매칭한다 — 주문·포지션을 호출자가 이미 손에 쥐고 있어 다시 읽지 않는다(§ order.ts limitClose,
+ * 2026-12-09). 아래 matchReduceOnlyOxPending 의 마지막 단계와 같다(대상 포지션이 있는 건 호출자가 확인했다). `io` = § FillIO. */
+export function matchReduceOnlyOxKnown(env: Env, p: PendingRow, pos: PositionRow, io: FillIO = {}) {
+  return closePositionAgainstBook(env, p.user_id, pos, Math.min(p.size, pos.size), p.limit_price, p, 'user', io);
 }
 
 /** OX 지정가 청산(reduce-only) 대기 주문 하나를 봇 호가창에 매칭한다(제출 직후·재호가 sweep·checkTriggers 공용).

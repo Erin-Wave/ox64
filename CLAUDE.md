@@ -57,8 +57,8 @@ ox64/
 │   ├── xn/                 XNova(§13): index.ts = GET /xn 안내 화면(브라우저면 https://xn.ox64.app 으로 보내고 ox64 앱 안이면 설치 방법만) · pass.ts = GET /xn/pass 입장표(세션 확인, xn.ox64.app 에만 CORS, D1 0)
 │   └── api/
 │       ├── login.ts        POST (없는 이름=가입, 있으면 패스코드 검증 → 쿠키 30일) · logout.ts POST
-│       ├── state.ts        GET (checkTriggers 후 계정 상태). **`?tick=<pair>` 통합 폴링** — 호가·체결·캔들(+`&state=1` 계정)을 한 요청으로(§6). ⚠ 이 파일이 `api/spot.ts` 를 import 하는 방향이어야 한다(반대면 순환)
-│       ├── order.ts        POST (open/close/limitClose/limitOpen/**limitRange**(분할 지정가)/cancelLimit/**cancelAllLimits**(미체결 전부 취소 — 환불은 지워지는 행에서 지갑별로, 문장 2개)/editLimit/setSlTp/conditionalOpen/cancelConditional). **원웨이 넷팅**(§4) — 실제 코인 시장가는 `_shared.planRealEntry`, 지정가 배치는 `placeLimitLegs`. 응답은 `loadState(…, body.ordersSince)` 로 **주문내역 증분**(§6) + 시장가를 다 못 채웠으면 `notice`(호가 물량·증거금 한도 안내, 에러 아님)
+│       ├── state.ts        GET (checkTriggers 후 계정 상태). **`?tick=<pair>` 통합 폴링** — 호가·체결·캔들(+`&state=1` 계정)을 한 요청으로(§6), **DB 왕복 2번**(읽기 전부를 봇 상태 행과 한 batch — `runMarketMakerWith(env, pair, [...latestCandlePlan.stmts, ...accountReads.stmts])` + 봇 커밋, §6 "지연의 주인"). ⚠ 이 파일이 `api/spot.ts` 를 import 하는 방향이어야 한다(반대면 순환)
+│       ├── order.ts        POST (open/close/limitClose/limitOpen/**limitRange**(분할 지정가)/cancelLimit/**cancelAllLimits**(미체결 전부 취소 — 환불은 지워지는 행에서 지갑별로, 문장 2개)/editLimit/setSlTp/conditionalOpen/cancelConditional). **원웨이 넷팅**(§4) — 실제 코인 시장가는 `_shared.planRealEntry`, 지정가 배치는 `placeLimitLegs`. 응답은 `loadState(…, body.ordersSince)` 로 **주문내역 증분**(§6) — 응답용 읽기는 쓰기 batch **끝에** 얹어 받는다(`stateReadStmts` → `parseStateRows` → `loadState(…, snapshot, head)` 는 안 읽는다, §6 "지연의 주인") + 시장가를 다 못 채웠으면 `notice`(호가 물량·증거금 한도 안내, 에러 아님)
 │       ├── refill.ts       POST (파산 안전망 — 1일 3회, +10,000 USDT, 판정은 두 지갑 합산)
 │       ├── convert.ts      POST USDT↔원화 지갑 환전(수수료 0, 환율=서버가 받은 빗썸 USDT/KRW, 한도 min(잔고, 잔고+그 지갑 uPnL), 기록=orders kind='convert')
 │       ├── spot.ts         GET (OX 호가창·체결 표시용, ?candles=1) + runMarketMaker() — 봇 심리 모델(nextMarketState)이 기준가를 옮기고 사다리를 깐다. **틱은 순수 계산(simulateTick), N틱 메모리 → 커밋 1회 = 1행**(runBotTicks) — 사다리(`book_json`)·테이프(`tape_json`)·진행 중 캔들(`live_json`)·닫힌 1분봉 대기 묶음(`pack_json`)이 그 한 행. 봇 호가는 에스크로 없음, 체결 뒤 정산은 `botFillStmts`
@@ -97,7 +97,7 @@ ox64/
     │   ├── useDayStats.ts     **오늘(한국시간 0시부터)** 통계 둘 — ①체결강도 = 매수 체결량 합 ÷ 매도 체결량 합(매일 0시 초기화, 유저 지정 — 롤링 24시간 아님) ②**호가 등락률 기준가** = 0시 가격(전일 종가, 업비트·빗썸 호가창과 같은 기준). 출처: USDT=바이낸스 15분봉(`startTime`=KST 0시, taker buy 합 + 0시 봉 시가) · 원화=빗썸 v1 시세 `abv`/`aav`/`pcp` · 가상=서버 1시간봉 24개(0시 이후 `buyVolume/sellVolume` + 0시 직전 봉 종가). REST 출처는 60초마다(0시 직후 한 번 더, 탭 숨으면 건너뜀), 사이엔 받은 뒤의 테이프 체결을 얹는다. 헤더 오늘 등락률도 쓰므로 **늘** 받는다(가상 코인 = 서버 요청 분당 1회) — 같은 심볼을 여러 곳이 쓰면 `loadBaseShared`(45초 캐시, 날이 바뀌면 버림)로 받기 한 번. ⚠ 당일 누적이라 고래 한 건이면 체결강도가 그날 0시까지 눌린다
     │   ├── useIsDesktop.ts    모바일 판정은 폭 767px 이하 또는 높이 500px 이하인 터치 화면. App의 2열 분기·OrderBook·OrderPanel·PositionsPanel·trading.css가 공유
     │   ├── useEquity.ts       평가자산(= 여유잔고 + Σ(증거금 + 미실현)) + 파산 여부 — 서버와 **같은 식**을 클라 한 곳에만(Header·RefillModal 공유)
-    │   └── useSpotPoll.ts     현재 심볼이 가상일 때만 1초 **통합 폴링**(`?tick=`, 3틱에 한 번 `&state=1`). 이 폴링이 곧 봇 클럭. **탭 백그라운드면 정지**(§6), 직전 요청이 안 끝났으면 건너뜀(in-flight). 가상 코인을 **떠날 때도** `spotClear`(남겨 두면 돌아온 첫 렌더가 옛 목록을 지금 것으로 읽는다)
+    │   └── useSpotPoll.ts     현재 심볼이 가상일 때만 1초 **통합 폴링**(`?tick=`, 3틱에 한 번 `&state=1`). 이 폴링이 곧 봇 클럭. **탭 백그라운드면 정지**(§6). ⚠ **다음 요청은 직전 응답이 온 뒤 예약**한다(주기 = max(1초, 응답 시간), 한 번에 하나) — `setInterval(1초)` + "안 끝났으면 건너뜀"은 주기를 응답 시간의 **다음 정수 초**로 올렸다(응답 1.04초 → 2초 주기, 2026-12-09 "호가·체결이 2~3초 주기" 제보). 가상 코인을 **떠날 때도** `spotClear`(남겨 두면 돌아온 첫 렌더가 옛 목록을 지금 것으로 읽는다)
     ├── store/
     │   ├── useMarketStore.ts   symbol/interval/prices/precisions/connected/chartClickPrice+Nonce+priceTarget(클릭 가격을 받을 칸: ''=주문패널, 'close:<positionId>')
     │   ├── useChartStore.ts    차트 옵션(localStorage) — visibleBars, 토글류, bookRows(5~50/기본 10, `clampRows`), bookTogether, 체결 필터(`cleanLimit` 이 0/음수/NaN→null), tradeStrength. `indicators: IndicatorConfig[]`(`{id,type,params:Record<string,number>,visible}`) — 예전 `{period,mult}` 저장값은 load 시 params 로 마이그레이션. `addIndicator(type, params?)`(params = 이평선 묶음처럼 처음 값, 범위로 자름)`/removeIndicator/updateIndicator(id, params 패치)/toggleIndicator(id)`(visibility on/off — 삭제와 별개). `hLines`(심볼 → 수평선 `{id,price,alert}`, 심볼당 20개, 이 브라우저에만). `bookUnit`('qty'|'notional')·`bookLayout`('horizontal'|'vertical'). `hiLoMarks`(보이는 구간 최고·최저가 라벨, 기본 켬). `favIntervals`(툴바 즐겨찾기 타임프레임, 기본 1m·5m·15m·1h·4h·1d, 저장 순서와 무관하게 짧은 봉부터 — `cleanFavs`, 빈 배열은 "다 뺐다"라 기본값으로 되돌리지 않는다)
@@ -376,12 +376,18 @@ npx wrangler pages dev dist        # wrangler.toml 의 D1 바인딩·.dev.vars �
   | 요청 수(Pages Functions 포함) | **10만/일** | 평균 5,500/일, 최대 1.4만 |
   | CPU / invocation | **10 ms** ⚠ Paid 는 30초 | ⚠ **실제로 닿은 벽**(아래 2026-10-01) — `wrangler tail` 의 `cpuTime` |
   | DB당 최대 크기 | **500 MB** ⚠ Paid 는 10GB | 81 MB(2027-01-01) |
-  - **⚠⚠ 지연의 주인 = DB 왕복 횟수(2026-11-20, "전부 청산이 안 먹힌다" 조사).** D1 primary 는 **서울(ICN)** 에 있고(`wrangler d1 execute … --json`
-    의 `meta.served_by_colo`), 함수는 유저가 접속한 엣지에서 돈다 — 무료 플랜의 한국 트래픽은 홍콩·도쿄·미국 서부 엣지로 가는 일이 흔해 **왕복
-    한 번이 50~150ms** 다(실측: HKG 엣지 51ms, 로컬 0.5ms). 그래서 가상 코인 시장가 한 건이 DB 를 15~16번 **차례로** 오가 운영에서 ~2.7초였다.
-    지금은 각 단계의 읽기를 **batch 하나**로 묶는다: 트리거 점검(`scanTriggers` — 대기·포지션·조건부·잔고·그 유저 가상 코인 기준가) → 체결 준비
-    (`matchMarketOxOrder`/`closePositionAgainstBook` — 포지션·잔고·요율·사다리·봇 거래대금) → 체결 쓰기 → 응답(`loadState`) = **주문 4번 · 상태
-    폴링 2번**(예전 15~16번 · 5번). 트리거 점검이 읽은 포지션·기준가는 주문 경로가 그대로 쓴다(`scan.fresh` 가 null 이면 다시 읽는다), 강제청산
+  - **⚠⚠ 지연의 주인 = DB 왕복 횟수(2026-11-20 "전부 청산이 안 먹힌다" · 2026-12-09 "호가·체결이 2~3초 주기" 조사).** D1 primary 는 **서울(ICN)** 에 있고(`wrangler d1 execute … --json`
+    의 `meta.served_by_colo`), 함수는 유저가 접속한 엣지에서 돈다 — 무료 플랜의 한국 트래픽은 홍콩·도쿄·싱가포르·미국 서부 엣지로 가는 일이 흔해 **왕복
+    한 번이 50~200ms** 다(실측: HKG 엣지 51ms, 로컬 0.5ms. 2026-12-09 엔 한국 요청이 SIN 으로 가 함수 소요 p50 0.28 → 1.04초 — CPU 는 그대로 4~6ms,
+    한도 초과 아님. Smart Placement 는 켜져 있지만 `cf-placement: local-…` = 옮기지 않는다 — 기대지 말 것). 그래서 가상 코인 시장가 한 건이 DB 를 15~16번 **차례로** 오가 운영에서 ~2.7초였다.
+    지금은 각 단계의 읽기를 **batch 하나**로 묶고, 서로 기다릴 필요 없는 단계끼리는 batch 를 합친다 = **통합 폴링 2번**(읽기 전부를 봇 상태 행과 한
+    batch — `runMarketMakerWith(extra)` + 봇 커밋, 대기 지정가·조건부·SL/TP 가 있는 계정은 3번) · **가상 코인 시장가 진입·청산 2번**(체결 준비 읽기를 트리거
+    점검 batch 에 — `scanTriggers(…, { extra })` → `TriggerScan.extra` → `FillIO.pre`, 응답용 읽기는 체결 batch 끝에 — `FillIO.tail`/`stateReadStmts`) ·
+    대기 지정가 2~3번(`limitReadStmts`) — 예전 15~16번 · 5번. 규칙 셋: ①미리 읽은 걸 써도 되나는 **"쓸 수가 없었음"으로** 판정한다(`TriggerScan.extra`
+    = 평가가 쓸 수 있는 게 없었고(대기·조건부·SL/TP 없음, 강제청산 없음) 바깥 시세도 안 기다렸을 때만 · `MarketTick.tablesFresh`/`accountFresh`) —
+    쓰기 지점마다 플래그를 세우는 방식은 새 기능에서 한 곳만 빠뜨려도 조용히 낡는다. 못 믿으면 그 부분만 다시 읽는다 ②쓰기 batch 끝의 읽기는 **모든
+    가드 뒤에**, 늘 있는 테이블만(그 SELECT 가 실패하면 쓰기까지 되돌려진다) ③미리 읽은 값이 다른 요청 때문에 낡아도 돈은 체결 batch 의 가드(선점·
+    잔고)가 실제 값으로 지킨다 — 사다리만 best-effort(예전과 같다). 트리거 점검이 읽은 포지션·기준가는 주문 경로가 그대로 쓴다(`scan.fresh` 가 null 이면 다시 읽는다), 강제청산
     판정도 그 batch 의 잔고를 쓴다(청산 batch 의 잔고 가드가 그대로 지킨다). **새 경로에 `await env.DB…first()` 를 줄줄이 늘어놓지 말 것** —
     서로 결과가 필요 없는 읽기는 한 batch 로(batch 는 호출 1회로 센다 — 아래 실측). 계측: 로컬 `_middleware.ts` 에서 env.DB 를 감싸 호출 순서를
     응답 헤더로 찍어 보면 된다(커밋 금지).

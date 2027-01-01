@@ -1,6 +1,6 @@
 import { type Ctx, bad, json, safe, missingEnv, getSession, loadState, isListed } from '../_shared';
-import { scanTriggers, HEAVY_TICK_FILL_Q } from '../_trading';
-import { loadSpotMarket, loadSpotCandles, runMarketMaker, VIRTUAL_PAIRS, type TickCtx } from './spot';
+import { scanTriggers, accountReads, HEAVY_TICK_FILL_Q } from '../_trading';
+import { loadSpotMarket, latestCandlePlan, runMarketMakerWith, VIRTUAL_PAIRS, type MarketTick } from './spot';
 
 /** GET /api/state — 로그인 사용자의 잔고+포지션+주문
  *
@@ -38,34 +38,50 @@ export function onRequestGet({ request, env }: Ctx): Promise<Response> {
         const state = wantState ? await scanTriggers(env, sess.uid).then((scan) => loadState(env, sess.uid, scan.prices, since, scan.fresh)) : null;
         return json({ market: { book: { bids: [], asks: [] }, trades: [] }, candles: [], state, mark: null });
       }
-      // 이 폴링이 곧 봇 마켓메이커 클럭이다(예전 /api/spot 폴링이 하던 역할). 봇 실패가 유저 요청을
-      // 막으면 안 되지만 조용히 삼키지도 않는다 — 봇이 죽어도 화면은 멀쩡해 보여 원인 추적이 어렵다.
-      // ⚠ 반환된 컨텍스트(§ TickCtx)를 아래 loadSpotMarket 에 넘긴다 — 봇 틱이 이미 읽은 상태 행과
-      // 대기 주문을 호가창이 다시 읽지 않게 하는 것뿐이고, 실패하면 null 이라 예전처럼 각자 읽는다.
-      let tickCtx: TickCtx | undefined;
-      try {
-        tickCtx = await runMarketMaker(env, pair);
-      } catch (e) {
-        console.error(`[ox64] runMarketMaker(${pair}) failed:`, e instanceof Error ? e.message : e);
-      }
       const interval = url.searchParams.get('interval') || '1m';
       const bars = Math.min(1000, Math.max(1, Number(url.searchParams.get('bars')) || 2));
       const wantState = url.searchParams.get('state') === '1';
+      // ⚠⚠ DB 왕복은 **2번**이다(2026-12-09 — 예전 4~5번): ①읽기 전부를 봇 상태 행과 한 batch 로 — 봇이 쓸 상태 행·이 페어 대기 주문,
+      // 차트 마지막 봉들의 테이블 행, (계정 상태를 실으면) 트리거 평가와 응답에 쓸 계정 데이터 ②봇 커밋(재호가 게이트를 통과했을 때만).
+      // DB 는 서울이고 함수는 접속한 엣지에서 돌아 왕복 한 번이 50~200ms 라(그날 한국 트래픽이 싱가포르로 가 함수 p50 이 0.28→1.04초),
+      // 왕복 수가 곧 폴링 주기였다(§ spot.ts runMarketMakerWith). 미리 읽은 게 낡았으면(봇 커밋이 캔들 테이블을 건드렸다 · 재호가 sweep 이
+      // 대기 지정가를 매칭했다 · 커밋이 경합에서 졌다) 그 부분만 예전처럼 다시 읽는다.
+      const plan = latestCandlePlan(env, pair, interval, bars);
+      const acct = wantState ? accountReads(env, sess.uid, since) : null;
+      // 이 폴링이 곧 봇 마켓메이커 클럭이다(예전 /api/spot 폴링이 하던 역할). 봇 실패가 유저 요청을
+      // 막으면 안 되지만 조용히 삼키지도 않는다 — 봇이 죽어도 화면은 멀쩡해 보여 원인 추적이 어렵다.
+      // 실패하면 아래 셋이 각자 읽는다(예전 경로).
+      let tick: MarketTick | undefined;
+      try {
+        tick = await runMarketMakerWith(env, pair, [...plan.stmts, ...(acct?.stmts ?? [])]);
+      } catch (e) {
+        console.error(`[ox64] runMarketMaker(${pair}) failed:`, e instanceof Error ? e.message : e);
+      }
+      const tickCtx = tick?.ctx;
+      const pre = tick?.extra ?? null;
       // ⚠ 봇 틱이 이미 읽은 것을 아래 셋이 그대로 물려받는다(§ spot.ts TickCtx) — 호가창(사다리·테이프·
       // 대기주문) · 차트 마지막 봉(live)과 아직 테이블로 안 넘어간 1분봉(pack) · OX 체결가(ref). 넘기지 않으면 같은 상태 행을 세 번 읽는다.
       const [market, candles, state] = await Promise.all([
         loadSpotMarket(env, sess.uid, pair, tickCtx),
-        loadSpotCandles(env, pair, interval, bars, undefined, tickCtx),
+        plan.finish(pre && pre.slice(0, plan.stmts.length), tickCtx, tick?.tablesFresh ?? false),
         // 계정 상태를 실을 때만 트리거 평가도 함께 돈다 = 이 요청이 체결 클럭이 된다.
         // 안 실을 땐 계정 데이터를 한 행도 읽지 않는다.
         // ⚠ 체결 몫(§ _trading FillBudget): 이 요청은 봇 커밋·호가창·캔들까지 하므로 폴링 몫보다 작게, 방금 sweep 이 체결을
         // 냈으면(사다리가 낡아 book 이 null, mark 는 있음) 이번엔 체결하지 않는다 — 둘을 합치면 요청당 쿼리 50 을 넘는다.
-        wantState
-          ? scanTriggers(env, sess.uid, tickCtx?.ref != null ? { [pair]: tickCtx.ref } : undefined, {
-              q: tickCtx && tickCtx.book === null && tickCtx.mark != null ? 0 : HEAVY_TICK_FILL_Q,
-            }).then((scan) =>
-              loadState(env, sess.uid, scan.prices, since, scan.fresh),
-            )
+        acct
+          ? (async () => {
+              const got = pre && tick?.accountFresh ? acct.parse(pre.slice(plan.stmts.length)) : null;
+              const scan = await scanTriggers(
+                env,
+                sess.uid,
+                tickCtx?.ref != null ? { [pair]: tickCtx.ref } : undefined,
+                { q: tickCtx && tickCtx.book === null && tickCtx.mark != null ? 0 : HEAVY_TICK_FILL_Q },
+                undefined,
+                { pre: got?.scan, books: tickCtx?.book ? { [pair]: tickCtx.book } : undefined },
+              );
+              // 평가가 아무것도 못 바꿨으면(scan.fresh) 미리 읽은 계정 행·주문내역으로 응답을 만든다 — 왕복 0
+              return loadState(env, sess.uid, scan.prices, since, scan.fresh, got?.head);
+            })()
           : Promise.resolve(null),
       ]);
       // ⚠ mark = 봇 공정가(반올림된 ref_price). 헤더 현재가·청산가 추정은 이 값을 쓴다 — 캔들 종가(마지막

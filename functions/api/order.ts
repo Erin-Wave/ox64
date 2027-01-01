@@ -37,9 +37,12 @@ import {
   planRealEntry,
   entryNotice,
   qtyText,
-  userPositions,
   unrealizedOf,
   vipOf,
+  stateReadStmts,
+  parseStateRows,
+  guardedBatchResults,
+  type D1Result,
   type D1PreparedStatement,
   type Env,
   type PositionRow,
@@ -58,6 +61,10 @@ import {
   marketCloseOxPosition,
   matchReduceOnlyOxPending,
   crossingOxPendings,
+  marketOrderReadStmts,
+  closeReadStmts,
+  matchReduceOnlyOxKnown,
+  parseBook,
 } from './spot';
 
 const SLTP_MSG = 'SL/TP 값이 올바르지 않습니다 (롱: 손절가 < 현재가 < 익절가, 숏은 반대)';
@@ -167,6 +174,40 @@ function rangeLegs(start: number, end: number, count: number, total: number, isO
   return [...byPrice].map(([price, size]) => ({ price, size }));
 }
 
+/** 지정가 배치(placeLimitLegs)의 읽기 — 대기 주문 수 + 이 포지션에 이미 걸린 지정가 청산 합 · 그 지갑 잔고 · 전 포지션 · (가상 코인이면) 사다리.
+ * 한 batch 로(순서 = parseLimitReads). 주문 경로는 이걸 트리거 점검의 읽기 batch 에 같이 싣는다(§ _trading TriggerScan.extra, 2026-12-09 —
+ * 예전엔 집계 → 사다리 → 잔고·포지션을 차례로 읽어 DB 를 세 번 더 오갔다. DB 는 서울, 함수는 접속한 엣지라 왕복 한 번이 50~200ms). */
+function limitReadStmts(env: Env, uid: string, symbol: string, side: string, withBook = isVirtualSymbol(symbol)): D1PreparedStatement[] {
+  const col = balColOf(symbol);
+  const stmts = [
+    env.DB.prepare(
+      'SELECT COUNT(*) AS n, COALESCE(SUM(CASE WHEN symbol = ? AND side = ? AND reduce_only = 1 THEN size END), 0) AS reserved FROM pending_orders WHERE user_id = ?',
+    ).bind(symbol, side, uid),
+    env.DB.prepare(`SELECT ${col} AS bal FROM users WHERE id = ?`).bind(uid),
+    env.DB.prepare('SELECT * FROM positions WHERE user_id = ? ORDER BY opened_at').bind(uid),
+  ];
+  if (withBook) stmts.push(env.DB.prepare('SELECT book_json FROM spot_bot_state WHERE id = ?').bind(symbol));
+  return stmts;
+}
+interface LimitReads {
+  agg: { n: number; reserved: number } | null;
+  /** 그 지갑 잔고(계정 행이 없으면 null) */
+  bal: number | null;
+  /** 전 포지션(오래된 순) */
+  mine: PositionRow[];
+  /** 사다리 행의 book_json — 안 읽었으면 undefined, 행이 없으면 null */
+  bookJson: string | null | undefined;
+}
+function parseLimitReads(r: D1Result[]): LimitReads {
+  const user = r[1].results[0] as { bal: number | null } | undefined;
+  return {
+    agg: (r[0].results[0] as { n: number; reserved: number } | undefined) ?? null,
+    bal: user ? (user.bal ?? 0) : null,
+    mine: r[2].results as PositionRow[],
+    bookJson: r.length > 3 ? ((r[3].results[0] as { book_json: string | null } | undefined)?.book_json ?? null) : undefined,
+  };
+}
+
 /**
  * 지정가 다리들을 건다(단일 지정가 = 다리 1개, 분할 지정가 = 여러 개).
  * ⚠⚠ 원웨이: 반대 포지션이 있으면 그걸 덮는 몫은 **지정가 청산(reduce-only, 증거금 0)** 으로, 넘치는 몫만 증거금을 잠그는 진입
@@ -176,7 +217,7 @@ function rangeLegs(start: number, end: number, count: number, total: number, isO
  * 평가 순). 평가 쪽도 reduce-only 를 먼저 본다(§ _trading runTriggers · spot sweepRestingOxPendings) — 진입 줄이 먼저 체결되면
  * 그 줄이 포지션을 줄여 버려 청산 줄이 고아가 되고, 뒤집기(롱→숏)가 평탄으로 끝난다.
  * 체결 시점에 포지션이 바뀌어 있어도 안전하다: 진입 줄은 체결 때 다시 넷팅하고(§ _shared planRealEntry 등), 청산 줄은 대상이
- * 없으면 정리된다. 반환: 실패 사유(문자열) 또는 { notice }.
+ * 없으면 정리된다. 반환: 실패 사유(문자열) 또는 { notice, tail }(tail = 인자 tail 의 결과 — 주문 batch 가 커밋됐을 때만).
  */
 async function placeLimitLegs(
   env: Env,
@@ -189,24 +230,22 @@ async function placeLimitLegs(
   legsOf: Leg[] | ((slots: number) => Leg[] | string),
   stopLoss: number | null,
   takeProfit: number | null,
-): Promise<string | { notice?: string }> {
+  /** 호출자가 읽은 limitReadStmts 의 결과 — ⚠ 읽은 뒤 이 요청이 아무것도 안 썼어야 한다(§ TriggerScan.extra). */
+  pre: LimitReads,
+  /** 주문 batch **맨 끝**에 붙일 읽기(§ _shared stateReadStmts) — 결과 = 반환의 `tail`(쓰기 직후의 계정 상태, 응답용). */
+  tail?: D1PreparedStatement[],
+): Promise<string | { notice?: string; tail?: D1Result[] | null }> {
   const col = balColOf(symbol);
   const name = (s: string) => (s === 'long' ? '롱' : '숏');
-  // 대기 주문 수 + 이 포지션에 이미 걸린 지정가 청산 합 — 한 쿼리로(요청당 쿼리 50, §6).
-  const pendAgg = () =>
-    env.DB.prepare(
-      'SELECT COUNT(*) AS n, COALESCE(SUM(CASE WHEN symbol = ? AND side = ? AND reduce_only = 1 THEN size END), 0) AS reserved FROM pending_orders WHERE user_id = ?',
-    )
-      .bind(symbol, side, uid)
-      .first<{ n: number; reserved: number }>();
-  const agg0 = await pendAgg();
+  // 대기 주문 수 + 이 포지션에 이미 걸린 지정가 청산 합(§ limitReadStmts)
+  const agg0 = pre.agg;
   if ((agg0?.n ?? 0) >= MAX_OPEN_ORDERS) return `대기 주문은 ${MAX_OPEN_ORDERS}개까지입니다`;
   let legs: Leg[];
   if (typeof legsOf === 'function') {
     // 남은 자리 = 상한 − 지금 걸린 주문. 이 코인에 포지션이 있으면 1자리 남긴다 — 반대 포지션을 덮는 다리 하나가 청산 줄 + 진입 줄로
     // 쪼개질 수 있다. ⚠ 방향과 무관하게 "포지션이 있으면"으로 판정하는 이유: 주문 패널 미리보기(OrderPanel autoSplitCount)는 롱/숏 중
     // 무엇을 누를지 모르는 채로 분할 수를 보여주므로, 같은 규칙이어야 화면에 보인 건수와 실제 건수가 같다.
-    const held = await heldPositions(env, uid, symbol);
+    const held = pre.mine.filter((p) => p.symbol === symbol);
     const slots = MAX_OPEN_ORDERS - (agg0?.n ?? 0) - (held.length > 0 ? 1 : 0);
     if (slots < 1) return `대기 주문은 ${MAX_OPEN_ORDERS}개까지입니다 (지금 ${agg0?.n ?? 0}개)`;
     const built = legsOf(slots);
@@ -225,9 +264,11 @@ async function placeLimitLegs(
   let firstDone = false;
   if (isVirtualSymbol(symbol)) {
     const first = byFillOrder[0];
-    const crossing = await crossingOxPendings(env, [{ id: 'ioc', symbol, side, limit_price: first.price } as PendingRow]);
+    // 사다리는 미리 읽은 것으로 판정한다(크로스 판정만 — 실제 매칭은 matchMarketOxOrder 가 사다리를 새로 읽는다)
+    const known = pre.bookJson !== undefined ? { [symbol]: parseBook(pre.bookJson) } : undefined;
+    const crossing = await crossingOxPendings(env, [{ id: 'ioc', symbol, side, limit_price: first.price } as PendingRow], known);
     if (crossing.has('ioc')) {
-      const uPnL0 = unrealizedOf(await userPositions(env, uid), marks, 'USDT');
+      const uPnL0 = unrealizedOf(pre.mine, marks, 'USDT');
       if (!isFinite(uPnL0)) return NO_MARK_MSG;
       const r = await matchMarketOxOrder(env, symbol, uid, side, first.size, leverage, stopLoss, takeProfit, uPnL0, undefined, first.price);
       if (r.filled > 0) {
@@ -242,12 +283,13 @@ async function placeLimitLegs(
   const resting = byFillOrder.filter((l, i) => !(i === 0 && firstDone) && l.size > 0);
   if (resting.length === 0) return { notice: iocNote };
 
-  const [user, mine, agg] = await Promise.all([
-    env.DB.prepare(`SELECT ${col} AS bal FROM users WHERE id = ?`).bind(uid).first<{ bal: number }>(),
-    userPositions(env, uid),
-    iocNote ? pendAgg() : Promise.resolve(agg0),
-  ]);
-  if (!user) return '로그인이 필요합니다';
+  // 즉시 체결이 났으면 잔고·포지션·대기 집계가 바뀌었다 — 다시 읽는다(한 batch, 사다리는 필요 없다). 안 났으면 미리 읽은 그대로
+  // (이 요청은 아직 아무것도 쓰지 않았다 — 다른 요청이 그 사이 바꾼 잔고는 아래 잠금 가드가 실제 값으로 막는다).
+  const cur = iocNote ? parseLimitReads(await env.DB.batch(limitReadStmts(env, uid, symbol, side, false))) : pre;
+  const mine = cur.mine;
+  const agg = cur.agg;
+  if (cur.bal == null) return '로그인이 필요합니다';
+  const bal = cur.bal;
   const { opp } = splitHeld(
     mine.filter((p) => p.symbol === symbol),
     side,
@@ -287,7 +329,7 @@ async function placeLimitLegs(
     // 크로스: 가용 = 여유잔고 + 그 지갑 포지션 미실현손익. 지정가도 이 가용 안에서 증거금을 잠근다.
     uPnL = unrealizedOf(mine, marks, quoteOf(symbol));
     if (!isFinite(uPnL)) return fail(NO_MARK_MSG);
-    available = (user.bal ?? 0) + uPnL;
+    available = bal + uPnL;
     if (margin > available) return fail(noMarginMsg(available, avgOpenPx, leverage, 0));
   }
 
@@ -322,8 +364,12 @@ async function placeLimitLegs(
   const stmts =
     margin > 0
       ? [env.DB.prepare(`UPDATE users SET ${col} = ${col} - ? WHERE id = ? AND ${col} - ? >= ?`).bind(margin, uid, margin, -uPnL), guardStmt(env), ...inserts]
-      : inserts;
-  if (!(await guardedBatch(env, stmts))) return fail(noMarginMsg(available, avgOpenPx, leverage, 0));
+      : [...inserts];
+  // 응답용 읽기는 **맨 끝**에(§ spot.ts FillIO.tail — 가드보다 뒤라 판정에 끼지 않고, 쓰기 직후의 상태를 본다)
+  const tailAt = stmts.length;
+  if (tail) stmts.push(...tail);
+  const res = await guardedBatchResults(env, stmts);
+  if (!res) return fail(noMarginMsg(available, avgOpenPx, leverage, 0));
   // (가상 코인의 크로스 몫은 위에서 이미 즉시 체결했다 — 여기 걸린 줄은 대기다. 실제 코인은 다음 평가에서 mark 크로스로 체결된다.)
 
   const reduced = rows.reduce((a, r) => a + (r.reduce ? r.size : 0), 0);
@@ -338,7 +384,7 @@ async function placeLimitLegs(
   } else if (iocNote) {
     parts.push(`나머지 ${qtyText(openQty)} 개는 지정가로 대기합니다`);
   }
-  return { notice: parts.length ? parts.join(' · ') : undefined };
+  return { notice: parts.length ? parts.join(' · ') : undefined, tail: tail ? res.slice(tailAt) : null };
 }
 
 /** 무한(반복) 조건부 옵션 파싱 — conditionalOpen/editConditional 이 공유한다.
@@ -454,20 +500,34 @@ async function handle(request: Request, env: Ctx['env']): Promise<Response> {
     // 예전엔 가상은 사다리 너머를 봇이 합성 유동성으로, 실제는 시세 한 값에 수량 무제한으로 받아 줘서 1e20 개도 즉시 전량 체결됐다.
     if (isVirtualSymbol(symbol)) {
       // ⚠ 트리거 점검이 batch 한 번으로 읽은 것(포지션·이 심볼 기준가)을 그대로 쓴다(2026-11-20) — 예전엔 기준가·포지션을 따로 다시
-      // 읽어 DB 를 두 번 더 오갔다(DB 는 서울, 함수는 엣지라 왕복 한 번이 50~150ms). 평가가 뭔가 바꿨을 수 있으면(fresh=null) 다시 읽는다.
-      const scan = await scanTriggers(env, uid, undefined, { q: ACTION_FILL_Q }, symbol);
+      // 읽어 DB 를 두 번 더 오갔다(DB 는 서울, 함수는 엣지라 왕복 한 번이 50~200ms). 평가가 뭔가 바꿨을 수 있으면(fresh=null) 다시 읽는다.
+      // ⚠⚠ 체결 준비 읽기(§ spot.ts marketOrderReadStmts)도 그 batch 에 같이 싣고, 응답용 계정 읽기는 체결 batch 끝에 붙인다(2026-12-09,
+      // § spot.ts FillIO) — 주문 한 건이 DB 를 4번 → 2번 오간다. 미리 읽은 게 낡았을 수 있으면(평가가 뭔가 썼을 수 있음·바깥 시세를
+      // 기다림) scan.extra 가 null 이라 아래에서 다시 읽는다.
+      const scan = await scanTriggers(env, uid, undefined, { q: ACTION_FILL_Q }, symbol, { extra: marketOrderReadStmts(env, uid, symbol) });
       const marks = scan.prices;
       const ref = marks[symbol] ?? (await fetchPrice(env, symbol));
       // 크로스: 여유잔고 + 전 포지션 미실현손익까지 증거금으로 walking 체결에 쓸 수 있게 uPnL 을 넘긴다.
       // (가상 코인은 USDT 지갑 — 원화 포지션 손익은 섞지 않는다). 포지션은 한 번만 읽어 SL/TP 판정에도 쓴다.
-      const mine = scan.fresh ? scan.fresh.positions : await userPositions(env, uid);
+      let mine: PositionRow[];
+      let pre = scan.extra;
+      if (scan.fresh) mine = scan.fresh.positions;
+      else {
+        // 다시 읽기 — 전 포지션과 체결 준비 읽기를 한 batch 로(예전엔 둘이 따로 왕복했다)
+        const r = await env.DB.batch([env.DB.prepare('SELECT * FROM positions WHERE user_id = ?').bind(uid), ...marketOrderReadStmts(env, uid, symbol)]);
+        mine = r[0].results as PositionRow[];
+        pre = r.slice(1);
+      }
       const uPnL = unrealizedOf(mine, marks, 'USDT');
       if (!isFinite(uPnL)) return bad(NO_MARK_MSG);
       // SL/TP 는 새로 여는 몫이 있을 때만 의미가 있다(원웨이 — 반대 포지션을 줄이기만 하는 주문이면 무시된다).
       const opp = mine.find((p) => p.symbol === symbol && p.side !== side);
       const opens = !opp || size > opp.size + sizeEps(opp.size);
       if (opens && !validSlTp(side, ref, stopLoss, takeProfit)) return bad(SLTP_MSG);
-      const r = await matchMarketOxOrder(env, symbol, uid, side, size, leverage, stopLoss, takeProfit, uPnL);
+      const r = await matchMarketOxOrder(env, symbol, uid, side, size, leverage, stopLoss, takeProfit, uPnL, undefined, null, {
+        pre,
+        tail: stateReadStmts(env, uid, since),
+      });
       // 사유를 구분해서 답한다 — 잔고 레이스로 못 넣은 걸 "호가 물량이 없다"로 답하면 원인을 오해한다.
       if (!(r.filled > 0)) {
         return r.reason === 'changed'
@@ -475,7 +535,12 @@ async function handle(request: Request, env: Ctx['env']): Promise<Response> {
           : bad(r.reason === 'margin' ? RACE_MSG : '체결 가능한 호가 물량이 없습니다');
       }
       marks[symbol] = r.avgPrice || ref;
-      return json({ ...(await loadState(env, uid, marks, since)), notice: entryNotice(side, size, r.reduced, r.opened, r.closedSide, r.short) });
+      // 응답은 체결 batch 끝에서 읽은 계정 상태로(§ FillIO.tail) — loadState 는 더 읽지 않는다.
+      const after = r.tail ? parseStateRows(r.tail) : null;
+      return json({
+        ...(await loadState(env, uid, marks, since, after?.snapshot, after?.head)),
+        notice: entryNotice(side, size, r.reduced, r.opened, r.closedSide, r.short),
+      });
     }
 
     // 실제 코인: 트리거 평가·mark·호가창을 병렬로 받아 롱/숏 버튼 지연을 줄인다. 셋 다 끝난 뒤에야 잔고/기존포지션을
@@ -541,14 +606,24 @@ async function handle(request: Request, env: Ctx['env']): Promise<Response> {
   }
 
   if (body.action === 'close') {
-    // 트리거 점검이 읽은 포지션을 그대로 쓴다(평가가 뭔가 바꿨을 수 있으면 다시 읽는다 — § scanTriggers fresh)
-    const scan = await scanTriggers(env, uid, undefined, { q: ACTION_FILL_Q });
-    const marks = scan.prices;
     const positionId = typeof body.positionId === 'string' ? body.positionId : '';
-    const pos =
-      (scan.fresh
-        ? scan.fresh.positions.find((p) => p.id === positionId)
-        : await env.DB.prepare('SELECT * FROM positions WHERE id = ? AND user_id = ?').bind(positionId, uid).first<PositionRow>()) ?? null;
+    // 트리거 점검이 읽은 포지션을 그대로 쓴다(평가가 뭔가 바꿨을 수 있으면 다시 읽는다 — § scanTriggers fresh).
+    // ⚠ 가상 코인 청산 준비 읽기(요율·사다리·봇 거래대금 — 사다리는 포지션 id 로 페어를 고른다)도 그 batch 에 같이 싣는다(2026-12-09,
+    // § spot.ts FillIO — 실제 코인 포지션이면 사다리 행이 없어 빈 결과고 쓰지 않는다).
+    const scan = await scanTriggers(env, uid, undefined, { q: ACTION_FILL_Q }, undefined, { extra: closeReadStmts(env, uid, { positionId }) });
+    const marks = scan.prices;
+    let pre = scan.extra;
+    let pos: PositionRow | null;
+    if (scan.fresh) pos = scan.fresh.positions.find((p) => p.id === positionId) ?? null;
+    else {
+      // 다시 읽기 — 포지션과 청산 준비 읽기를 한 batch 로(예전엔 둘이 따로 왕복했다)
+      const r = await env.DB.batch([
+        env.DB.prepare('SELECT * FROM positions WHERE id = ? AND user_id = ?').bind(positionId, uid),
+        ...closeReadStmts(env, uid, { positionId }),
+      ]);
+      pos = (r[0].results[0] as PositionRow | undefined) ?? null;
+      pre = r.slice(1);
+    }
     if (!pos) return bad('포지션을 찾을 수 없음', 404);
 
     // 부분 청산: size 를 지정하면 그만큼만, 생략하면 전량.
@@ -562,11 +637,16 @@ async function handle(request: Request, env: Ctx['env']): Promise<Response> {
     // OX/USDT 시장가 청산 = 봇 호가창을 walking 하며 "있는 물량만" 실제 호가 가격에 청산(매물 없으면 부분).
     // ⚠ 예전엔 호가창 무관하게 ref 한 값에 전량 청산돼 "매물 없어도 전량 청산"되던 버그 → 진입과 대칭으로 교체.
     if (isVirtualSymbol(pos.symbol)) {
-      const { filled, avgPrice, changed } = await marketCloseOxPosition(env, uid, pos, closeSize);
+      const { filled, avgPrice, changed, tail } = await marketCloseOxPosition(env, uid, pos, closeSize, { pre, tail: stateReadStmts(env, uid, since) });
       if (changed) return bad(CHANGED_MSG, 409); // 그 사이 다른 청산·체결이 이 포지션을 바꿨다(연타·두 탭·트리거)
       if (!(filled > 0)) return bad('청산할 수 있는 호가 물량이 없습니다');
       if (avgPrice > 0) marks[pos.symbol] = avgPrice;
-      return json({ ...(await loadState(env, uid, marks, since)), notice: closeShortNotice(closeSize, filled, pos.size - filled) });
+      // 응답은 체결 batch 끝에서 읽은 계정 상태로(§ spot.ts FillIO.tail) — loadState 는 더 읽지 않는다.
+      const after = tail ? parseStateRows(tail) : null;
+      return json({
+        ...(await loadState(env, uid, marks, since, after?.snapshot, after?.head)),
+        notice: closeShortNotice(closeSize, filled, pos.size - filled),
+      });
     }
 
     // 실제 코인: 서버가 받은 거래소 호가창을 먹으며 청산한다(롱 청산 = 매수호가에 판다). 있는 물량만 — 모자라면 그만큼만
@@ -613,10 +693,19 @@ async function handle(request: Request, env: Ctx['env']): Promise<Response> {
   if (body.action === 'limitClose') {
     const marks = await checkTriggers(env, uid);
     const positionId = typeof body.positionId === 'string' ? body.positionId : '';
-    const pos = await env.DB.prepare('SELECT * FROM positions WHERE id = ? AND user_id = ?')
-      .bind(positionId, uid)
-      .first<PositionRow>();
+    // ⚠ 검증·배치에 필요한 읽기(포지션 · 이 유저의 대기 주문 — 청산 예약 합과 개수 · 가상 코인 청산 준비 읽기 — 요율·사다리·봇 거래대금)를
+    // **batch 한 번**에(2026-12-09). 예전엔 하나씩 차례로 읽어 DB 를 세 번 오갔고(§6 — 지연은 곧 왕복 수), 즉시 매칭이 또 셋을 다시 읽었다.
+    // (실제 코인 포지션이면 사다리 행이 없어 청산 준비 읽기는 쓰지 않는다.)
+    const r0 = await env.DB.batch([
+      env.DB.prepare('SELECT * FROM positions WHERE id = ? AND user_id = ?').bind(positionId, uid),
+      env.DB.prepare('SELECT symbol, side, size, reduce_only FROM pending_orders WHERE user_id = ?').bind(uid),
+      ...closeReadStmts(env, uid, { positionId }),
+    ]);
+    const [posRes, pendRes] = r0;
+    const closePre = r0.slice(2); // § spot.ts closeReadStmts — [요율, 사다리 행, 봇 거래대금]
+    const pos = (posRes.results[0] as PositionRow | undefined) ?? null;
     if (!pos) return bad('포지션을 찾을 수 없음', 404);
+    const pend = pendRes.results as { symbol: string; side: string; size: number; reduce_only: number }[];
 
     const size = Number(body.size);
     let limitPrice = Number(body.limitPrice);
@@ -628,30 +717,52 @@ async function handle(request: Request, env: Ctx['env']): Promise<Response> {
     // ⚠ 청산 가능 수량 = 보유수량 − 이미 걸어둔 지정가 청산(reduce-only) 합. 예전엔 `size > pos.size` 로만
     // 검증해서, 100 짜리 포지션에 청산 예약 100 을 여러 번 쌓아 보유량을 초과하는 청산 주문이 가능했다
     // (원웨이 모드라 symbol+closeSide 의 reduce_only 는 전부 이 포지션이 대상). 예약분을 빼고 검증한다.
-    const reservedRow = await env.DB.prepare(
-      'SELECT COALESCE(SUM(size), 0) AS reserved FROM pending_orders WHERE user_id = ? AND symbol = ? AND side = ? AND reduce_only = 1',
-    )
-      .bind(uid, pos.symbol, closeSide)
-      .first<{ reserved: number }>();
-    const closable = pos.size - (reservedRow?.reserved ?? 0);
+    const reserved = pend.reduce((a, p) => a + (p.symbol === pos.symbol && p.side === closeSide && p.reduce_only === 1 ? p.size : 0), 0);
+    const closable = pos.size - reserved;
     if (size > closable + sizeEps(pos.size)) return bad('청산 가능 수량을 초과합니다 (이미 예약된 지정가 청산 포함)');
-    const openCount = await env.DB.prepare('SELECT COUNT(*) AS n FROM pending_orders WHERE user_id = ?').bind(uid).first<{ n: number }>();
-    if ((openCount?.n ?? 0) >= MAX_OPEN_ORDERS) return bad(`대기 주문은 ${MAX_OPEN_ORDERS}개까지입니다`);
+    if (pend.length >= MAX_OPEN_ORDERS) return bad(`대기 주문은 ${MAX_OPEN_ORDERS}개까지입니다`);
 
     const now = Date.now();
     const pendingId = crypto.randomUUID();
     // reduce_only=1, margin=0(증거금 안 잠금), SL/TP 없음(청산 주문엔 불필요).
-    await env.DB.prepare(
+    const insert = env.DB.prepare(
       'INSERT INTO pending_orders (id, user_id, symbol, side, size, leverage, limit_price, margin, stop_loss, take_profit, created_at, reduce_only) VALUES (?,?,?,?,?,?,?,?,?,?,?,1)',
-    )
-      .bind(pendingId, uid, pos.symbol, closeSide, size, pos.leverage, limitPrice, 0, null, null, now)
-      .run();
+    ).bind(pendingId, uid, pos.symbol, closeSide, size, pos.leverage, limitPrice, 0, null, null, now);
 
     // OX 는 제출 즉시 봇 호가창에 매칭 시도(marketable 이면 바로 체결, 아니면 대기). 실제 코인은 checkTriggers 가
     // mark 가 지정가를 크로스할 때 체결한다.
-    if (isVirtualSymbol(pos.symbol)) await matchReduceOnlyOxPending(env, pendingId);
-
-    return json(await loadState(env, uid, marks, since));
+    // ⚠ 매칭은 **지금 사다리와 크로스할 때만** 부른다(2026-12-09) — 매칭 함수는 주문·포지션·사다리를 각자 다시 읽어서, 안 걸리는 주문(대부분)에
+    // 부르면 DB 를 세 번 더 오가고 체결은 0 이었다(같은 사다리면 결과가 같다 — 크로스 판정은 매칭이 먹을 호가와 같은 makerLevels).
+    if (isVirtualSymbol(pos.symbol)) {
+      const bookJson = (closePre[1].results[0] as { book_json: string | null } | undefined)?.book_json ?? null;
+      const row: PendingRow = {
+        id: pendingId,
+        user_id: uid,
+        symbol: pos.symbol,
+        side: closeSide,
+        size,
+        leverage: pos.leverage,
+        limit_price: limitPrice,
+        margin: 0,
+        stop_loss: null,
+        take_profit: null,
+        created_at: now,
+        reduce_only: 1,
+        last_fill_at: null,
+      };
+      if ((await crossingOxPendings(env, [row], { [pos.symbol]: parseBook(bookJson) })).has(pendingId)) {
+        await insert.run();
+        // 방금 넣은 주문(= row)과 위에서 읽은 포지션·청산 준비 읽기로 바로 매칭하고, 응답용 읽기는 체결 batch 끝에(§ spot.ts FillIO).
+        // 그 사이 포지션이 바뀌었으면 체결 batch 의 선점이 막고 주문은 대기로 남는다(예전과 같다).
+        const m = await matchReduceOnlyOxKnown(env, row, pos, { pre: closePre, tail: stateReadStmts(env, uid, since) });
+        const after = m.tail ? parseStateRows(m.tail) : null;
+        return json(await loadState(env, uid, marks, since, after?.snapshot, after?.head));
+      }
+    }
+    // 대기로 걸리는 경우 — INSERT 와 응답용 읽기를 한 batch 로(§ spot.ts FillIO.tail)
+    const res = await env.DB.batch([insert, ...stateReadStmts(env, uid, since)]);
+    const after = parseStateRows(res.slice(1));
+    return json(await loadState(env, uid, marks, since, after.snapshot, after.head));
   }
 
   // 지정가 진입 — 한 가격(limitOpen) 또는 **분할 지정가**(limitRange: 시작가~끝가를 count 등분, 총 수량을 균등 분배).
@@ -661,7 +772,12 @@ async function handle(request: Request, env: Ctx['env']): Promise<Response> {
     const leverage = Math.round(Number(body.leverage));
     if (!isSymbol(symbol)) return bad('알 수 없는 심볼');
     // (체결 몫: 가상 코인은 0 — 아래 placeLimitLegs 주석)
-    const marks = await checkTriggers(env, uid, undefined, isVirtualSymbol(symbol) ? { q: 0 } : undefined);
+    // ⚠ 배치에 필요한 읽기(대기 집계·잔고·포지션·사다리 — § limitReadStmts)를 트리거 점검과 같은 batch 로 싣는다(2026-12-09). 점검이 뭔가
+    // 썼을 수 있거나 바깥 시세를 기다렸으면 scan.extra 가 null 이라 아래에서 다시 읽는다.
+    const scan = await scanTriggers(env, uid, undefined, { q: isVirtualSymbol(symbol) ? 0 : ACTION_FILL_Q }, undefined, {
+      extra: limitReadStmts(env, uid, symbol, typeof side === 'string' ? side : ''),
+    });
+    const marks = scan.prices;
     if (side !== 'long' && side !== 'short') return bad('방향 오류');
     if (!(leverage >= 1 && leverage <= 250)) return bad('레버리지 1~250');
     const isOx = isVirtualSymbol(symbol);
@@ -697,9 +813,12 @@ async function handle(request: Request, env: Ctx['env']): Promise<Response> {
 
     // ⚠ 가상 코인은 이 요청에서 즉시 체결(쿼리 ~25)까지 할 수 있어, 앞의 트리거 평가는 강제청산만(체결 몫 0 — 걸린 지정가·SL/TP 는 다음
     // 폴링 ≈1초에서). 안 그러면 트리거 체결 하나 + 즉시 체결 + 대기 주문 기록이 요청당 쿼리 50 을 넘을 수 있다(§6).
-    const placed = await placeLimitLegs(env, uid, marks, symbol, side, leverage, legsOf, stopLoss, takeProfit);
+    const pre = parseLimitReads(scan.extra ?? (await env.DB.batch(limitReadStmts(env, uid, symbol, side))));
+    const placed = await placeLimitLegs(env, uid, marks, symbol, side, leverage, legsOf, stopLoss, takeProfit, pre, stateReadStmts(env, uid, since));
     if (typeof placed === 'string') return bad(placed);
-    return json({ ...(await loadState(env, uid, marks, since)), notice: placed.notice });
+    // 응답은 주문 batch 끝에서 읽은 계정 상태로(즉시 체결로 다 끝나 batch 가 없었으면 loadState 가 읽는다)
+    const after = placed.tail ? parseStateRows(placed.tail) : null;
+    return json({ ...(await loadState(env, uid, marks, since, after?.snapshot, after?.head)), notice: placed.notice });
   }
 
   if (body.action === 'cancelLimit') {
@@ -714,15 +833,18 @@ async function handle(request: Request, env: Ctx['env']): Promise<Response> {
     // ⚠⚠ 환불액은 **지워지는 그 순간의 행**에서 읽는다(한 batch = 한 트랜잭션, 2026-10-01). 예전엔 미리 읽어 둔 margin 을
     // 무조건 더하고 삭제 결과를 안 봐서, 동시에 두 번 취소하면 두 번 환불됐고 부분 체결과 겹치면 이미 포지션으로 옮겨간
     // 증거금까지 돌려줬다. 행이 이미 없으면 0 을 더하고(무해) 삭제도 0행이다.
+    // 응답용 계정 읽기도 같은 batch 끝에(§ spot.ts FillIO.tail — DB 왕복 하나가 준다)
     const res = await env.DB.batch([
       env.DB.prepare(
         `UPDATE users SET ${col} = ${col} + COALESCE((SELECT margin FROM pending_orders WHERE id = ? AND user_id = ?), 0) WHERE id = ?`,
       ).bind(pendingId, uid, uid),
       env.DB.prepare('DELETE FROM pending_orders WHERE id = ? AND user_id = ?').bind(pendingId, uid),
+      ...stateReadStmts(env, uid, since),
     ]);
     if (res[1].meta.changes !== 1) return bad('주문이 방금 체결되거나 취소됐습니다', 409);
 
-    return json(await loadState(env, uid, marks, since));
+    const after = parseStateRows(res.slice(2));
+    return json(await loadState(env, uid, marks, since, after.snapshot, after.head));
   }
 
   // 미체결 전부 취소(2026-11-02) — 진입 지정가에 잠긴 증거금은 각자 지갑(USDT·원화)으로 돌려주고, 지정가 청산(margin 0)은 그냥 지운다.
@@ -739,9 +861,14 @@ async function handle(request: Request, env: Ctx['env']): Promise<Response> {
          WHERE id = ?`,
       ).bind(uid, ...KRW_SYMBOLS, uid, ...KRW_SYMBOLS, uid),
       env.DB.prepare('DELETE FROM pending_orders WHERE user_id = ?').bind(uid),
+      ...stateReadStmts(env, uid, since), // 응답용 계정 읽기도 같은 batch 끝에(§ spot.ts FillIO.tail)
     ]);
     const n = res[1].meta.changes ?? 0;
-    return json({ ...(await loadState(env, uid, marks, since)), notice: n > 0 ? `미체결 ${n}건을 모두 취소했습니다` : '취소할 미체결 주문이 없습니다' });
+    const after = parseStateRows(res.slice(2));
+    return json({
+      ...(await loadState(env, uid, marks, since, after.snapshot, after.head)),
+      notice: n > 0 ? `미체결 ${n}건을 모두 취소했습니다` : '취소할 미체결 주문이 없습니다',
+    });
   }
 
   // 미체결(지정가) 주문의 지정가·수량 수정. 진입 지정가는 증거금을 재계산해 델타만큼 잔고를 원자 조정
@@ -959,11 +1086,14 @@ async function handle(request: Request, env: Ctx['env']): Promise<Response> {
   }
 
   if (body.action === 'setSlTp') {
-    const marks = await checkTriggers(env, uid);
     const positionId = typeof body.positionId === 'string' ? body.positionId : '';
-    const pos = await env.DB.prepare('SELECT * FROM positions WHERE id = ? AND user_id = ?')
-      .bind(positionId, uid)
-      .first<PositionRow>();
+    // 트리거 점검이 읽은 포지션을 그대로 쓴다(평가가 뭔가 바꿨을 수 있으면 다시 읽는다 — § scanTriggers fresh)
+    const scan = await scanTriggers(env, uid, undefined, { q: ACTION_FILL_Q });
+    const marks = scan.prices;
+    const pos =
+      (scan.fresh
+        ? scan.fresh.positions.find((p) => p.id === positionId)
+        : await env.DB.prepare('SELECT * FROM positions WHERE id = ? AND user_id = ?').bind(positionId, uid).first<PositionRow>()) ?? null;
     if (!pos) return bad('포지션을 찾을 수 없음', 404);
 
     const stopLoss = num(body.stopLoss);
@@ -975,11 +1105,13 @@ async function handle(request: Request, env: Ctx['env']): Promise<Response> {
     const mark = marks[pos.symbol] ?? (await fetchPrice(env, pos.symbol));
     if (!validSlTp(pos.side, mark, stopLoss, takeProfit)) return bad(SLTP_MSG);
 
-    await env.DB.prepare('UPDATE positions SET stop_loss = ?, take_profit = ? WHERE id = ? AND user_id = ?')
-      .bind(stopLoss, takeProfit, positionId, uid)
-      .run();
-
-    return json(await loadState(env, uid, marks, since));
+    // 응답용 계정 읽기도 같은 batch 끝에(§ spot.ts FillIO.tail)
+    const res = await env.DB.batch([
+      env.DB.prepare('UPDATE positions SET stop_loss = ?, take_profit = ? WHERE id = ? AND user_id = ?').bind(stopLoss, takeProfit, positionId, uid),
+      ...stateReadStmts(env, uid, since),
+    ]);
+    const after = parseStateRows(res.slice(1));
+    return json(await loadState(env, uid, marks, since, after.snapshot, after.head));
   }
 
   return bad('알 수 없는 action');
