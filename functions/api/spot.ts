@@ -956,7 +956,6 @@ function makerLevels(book: BotBook, makerSide: 'buy' | 'sell', limitPrice: numbe
 
 // 체결 경로가 읽는 사다리 — 상장·상폐 칸도 같이 읽어 **그 행으로** 열려 있는지 정한다(§ _coins.ts isOpenCoin)
 const BOOK_COLS = 'book_json, book_version, list_at, delist_at, settle_price';
-const PRICE_COLS = 'ref_price, fair, anchor'; // 유저 체결이 옮기는 가격 칸(§ PriceRow)
 interface BookRow extends Pick<CoinRow, 'list_at' | 'delist_at' | 'settle_price'> {
   book_json: string | null;
   book_version: number;
@@ -1689,77 +1688,22 @@ const INTEREST_TRADE_GAIN = 0.14;
 function interestBumpOf(size: number): number {
   return 1 + INTEREST_TRADE_GAIN * Math.sqrt(Math.max(0, size) / BOT_TRADE_MEAN);
 }
-// ── 유저 체결이 가격을 옮기는 폭(2027-01-01) ────────────────────────────────────
-// ⚠⚠ 기준가는 그 주문의 평균 체결가 쪽으로 움직이되 **두 상한** 중 작은 쪽까지만 간다. 바꿨으면 `npm run sim:impact`.
-//   ① 수량 비례(`IMPACT_PER_COIN`) — 예전엔 수량과 무관하게 평균 체결가까지 갔다. 0.001개 매수도 스프레드 절반(~0.1%)을 밀어서, 초당
-//      5번 30초면 수수료 0.00007 USDT 로 +1.2% 였다(로컬 재현) — 큰 포지션을 든 사람이 공짜로 가격을 미는 길이다.
-//   ② 그 계정이 쌓은 물량 전체(`heldImpact`) — 나눠 넣어도 합친 크기만큼만 움직인다. 주문마다 따로 밀면 1.2만 개씩 20번 사고 한 번에
-//      닫기만 해도 물량의 1.4%(지정가 하나로 닫으면 2.1%)가 남았다: 들어갈 때 20번 민 가격을 나올 땐 한 번만 되돌리기 때문이다.
-// ②가 **로그**인 이유: 걸어 둔 지정가는 크기와 무관하게 그 가격에 다 체결된다. 그래서 "쌓은 뒤의 기준가 − 평균 진입가"가 곧 이익이고,
-// 이게 얼마를 쌓든 `IMPACT_DEPTH` 를 못 넘는 가장 큰 함수가 로그다. 그 0.15% 는 스프레드·역선택으로 사라진다 — 봇 스프레드를 좁히면 같이 줄일 것.
-// 봇이 와서 먹은 지정가(aggressor 'bot')와 강제청산은 가격을 안 옮긴다 — 걸어 둔 1개짜리 매도로 가격을 끌어올리는 길이 된다.
-// ⚠ 남은 구멍: 계정 둘(하나가 시장가로 밀고 지정가로 빠지고, 다른 하나가 큰 포지션을 지정가 하나로 턴다). 큰 지정가가 한 번에 다 체결되는 한 못 막는다.
-const IMPACT_PER_COIN = 5e-7; // 1만 개 = 0.5%(큰 주문은 대개 평균 체결가가 먼저 닿는다)
-const IMPACT_DEPTH = 0.0015;
-const IMPACT_UNIT = 100; // 이 수량부터 로그가 휜다
-/** 순보유(롱 +, 숏 −)를 한 계정이 시장가로 쌓았을 때 가격이 밀려 있을 수 있는 최대 폭. */
-const heldImpact = (net: number): number => Math.sign(net) * IMPACT_DEPTH * Math.log1p(Math.abs(net) / IMPACT_UNIT);
-const netOf = (held: PositionRow[]): number => held.reduce((a, p) => a + (p.side === 'long' ? p.size : -p.size), 0);
-/** 유저 체결 하나가 가격을 옮기는 비율(매수 +, 매도 −). dir = 매수 1 / 매도 −1, net = 체결 전 이 계정의 순보유. 걸려 있다 봇에게 먹힌
- * 지정가(aggressor 'bot')는 0 이다 — 유저가 민 게 아니다. */
-export function userImpact(ref: number, avgPrice: number, dir: number, qty: number, net: number, aggressor: Aggressor = 'user'): number {
-  if (aggressor === 'bot') return 0;
-  const paid = Math.max(0, dir * (avgPrice / ref - 1));
-  const own = Math.max(0, dir * (heldImpact(net + dir * qty) - heldImpact(net)));
-  return dir * Math.min(paid, qty * IMPACT_PER_COIN, own);
-}
-
-/** 가격 칸 셋의 이동 — 읽은 값(0)과 쓸 값. 기준가만 4자리로 반올림하고 공정가엔 비율 그대로 남긴다. */
-interface PriceRow {
-  ref_price: number;
-  fair: number;
-  anchor: number;
-}
-interface PriceMove {
-  ref0: number;
-  ref: number;
-  fair0: number;
-  fair: number;
-  anchor: number | null;
-}
-function moveBy(st: PriceRow, ratio: number): PriceMove {
-  const fair = st.fair > 0 ? st.fair : st.ref_price;
-  const anchor = st.anchor > 0 ? st.anchor : st.ref_price;
-  return {
-    ref0: st.ref_price,
-    ref: ratio === 0 ? st.ref_price : roundOx(st.ref_price * (1 + ratio)),
-    fair0: st.fair,
-    fair: fair * (1 + ratio),
-    anchor: ratio === 0 ? null : anchor + st.ref_price * ratio * ANCHOR_TRADE_PULL,
-  };
-}
 /** 유저 체결이 시장에 남기는 것 — 기준가(ref_price)·공정가(fair)·적정가(anchor)·관심도를 **한 문장(행 1)** 으로. 모든 유저 체결이 이걸 쓴다.
- * · 공정가도 **같은 비율로** 옮긴다(2026-10-28, § toBotState). 시장충격은 공정가에도 남아야 하고(안 그러면 다음 봇 틱이 충격을
+ * · 공정가도 기준가와 **같은 비율로** 옮긴다(2026-10-28, § toBotState). 시장충격은 공정가에도 남아야 하고(안 그러면 다음 봇 틱이 충격을
  *   지운다), 벽이 가두는 동안 벌어진 공정가와의 차이는 보존돼야 한다(안 그러면 작은 시장가 한 번으로 그 차이를 지워 벽 체결의 역선택을
  *   피할 수 있다). ⚠ SQLite 의 SET 우변은 전부 **갱신 전** 값으로 계산된다 — fair 식의 `ref_price` 는 옛 기준가다.
- * · ⚠ 읽은 뒤 다른 체결·봇 틱이 끼었으면(fair 가 다르면) 비율을 곱하지 않고 **새 기준가에 맞춘다** — 같은 호가를 보고 동시에 보낸 주문
- *   여러 개가 각자 밀어 합쳐지면 안 된다. 반올림에 묻히는 작은 이동(?1 = ?2)은 그때 그냥 버린다(끼어든 봇 틱을 되돌리지 않게).
  * · ⚠⚠ **상폐가 예약된 코인은 가격 셋을 그대로 둔다**(2027-01-01, § _coins.ts) — 정산 시각이 공개돼 있어서, 그 직전에 크게 사서 정산가를
  *   끌어올린 뒤 정산으로 전량을 충격 없이 빠져나오는 길을 막는다. 체결 자체(호가 소비·테이프·캔들)는 평소와 같고 가격은 봇만 움직인다.
  * · UPSERT 가 아니라 UPDATE 다 — 행이 없으면 지워진 코인이다(되살리면 상폐한 코인이 다시 상장된다).
- * `move` null = 가격은 그대로(관심도만). */
+ * `anchor` null = 그대로 둔다(지정가·강제청산 체결). */
 const USER_IMPACT_SQL = `UPDATE spot_bot_state SET
-    ref_price = CASE WHEN delist_at IS NULL AND ?1 <> ?2 THEN ?1 ELSE ref_price END,
-    fair = CASE WHEN delist_at IS NOT NULL THEN fair
-      WHEN fair = ?4 THEN ?3
-      WHEN ?1 = ?2 THEN fair
-      WHEN fair > 0 AND ref_price > 0 THEN fair * ?1 / ref_price
-      ELSE ?1 END,
-    anchor = CASE WHEN delist_at IS NULL THEN COALESCE(?5, anchor) ELSE anchor END,
-    interest = MIN(${INTEREST_MAX}, MAX(interest, ${INTEREST_MIN}) * ?6)
-  WHERE id = ?7`;
-const userImpactStmt = (env: Env, pair: string, move: PriceMove | null, size: number): D1PreparedStatement =>
-  env.DB.prepare(USER_IMPACT_SQL).bind(move?.ref ?? 0, move?.ref0 ?? 0, move?.fair ?? 0, move?.fair0 ?? -1, move?.anchor ?? null, interestBumpOf(size), pair);
+    ref_price = CASE WHEN delist_at IS NULL THEN ?1 ELSE ref_price END,
+    fair = CASE WHEN delist_at IS NOT NULL THEN fair WHEN fair > 0 AND ref_price > 0 THEN fair * ?1 / ref_price ELSE ?1 END,
+    anchor = CASE WHEN delist_at IS NULL THEN COALESCE(?2, anchor) ELSE anchor END,
+    interest = MIN(${INTEREST_MAX}, MAX(interest, ${INTEREST_MIN}) * ?3)
+  WHERE id = ?4`;
+const userImpactStmt = (env: Env, pair: string, price: number, anchor: number | null, size: number): D1PreparedStatement =>
+  env.DB.prepare(USER_IMPACT_SQL).bind(price, anchor, interestBumpOf(size), pair);
 
 // ── 진폭(MOVE_SCALE) ─────────────────────────────────────────────────────────
 // ⚠⚠ 예전 모델은 business time 1단위당 움직임 자체가 너무 컸다 — 틱 표준편차 0.27%, 1분봉 2.9%, 7일 범위가
@@ -3511,8 +3455,10 @@ export async function runMarketMakerBursts(env: Env, budgetPerPair: number): Pro
   return out;
 }
 
-/** mark 에 정산한 체결(강제청산)을 합성 시장에도 반영한다 — 호가 소비·체결 테이프·캔들·봇 재고. 가격은 안 옮긴다(§ 유저 체결이
- * 가격을 옮기는 폭): 이미 그 가격(mark)에 정산된 것이라 옮길 거리가 없고, 평가 때 읽은 mark 로 되쓰면 그 사이의 봇 틱을 되돌린다. */
+/** 유저가 OX 를 실제로 레버리지 거래(order.ts open/close)할 때 그 체결을 합성 시장에도 반영한다.
+ * 이걸 안 하면 유저 입장에선 포지션 수량만 조용히 바뀌고 호가창·체결내역·다음 기준가엔 전혀
+ * 안 보여서 "내가 산 게 반영이 안 된다"는 혼란이 생긴다 — 그래서 체결 테이프에 기록하고
+ * 기준가(ref_price)도 이 체결가로 즉시 당겨준다(다음 봇 틱이 이 가격 기준으로 랜덤워크). */
 export async function recordVirtualFill(
   env: Env,
   pair: string,
@@ -3521,7 +3467,7 @@ export async function recordVirtualFill(
   takerSide: 'buy' | 'sell',
   size: number,
 ): Promise<void> {
-  price = roundOx(price); // 체결내역도 4자리 틱 유지
+  price = roundOx(price); // 체결내역/기준가도 4자리 틱 유지
   const now = Date.now();
 
   // ⚠ 체결 테이프에만 기록하고 호가창은 그대로 두면 "체결은 찍히는데 호가는 그대로"인 이상한 상태가
@@ -3551,7 +3497,7 @@ export async function recordVirtualFill(
   await env.DB.batch([
     bookWriteStmt(env, pair, book, bookRow.book_version),
     userTapeStmt(env, pair, [{ price, size }], takerSide, now),
-    userImpactStmt(env, pair, null, size),
+    userImpactStmt(env, pair, price, null, size),
     ...candleUpsertOne(env, pair, price, size, takerSide, now), // 영속 캔들 갱신
     // 이 경로(호가창 walking 을 안 타는 SL/TP 정산 등)의 상대편도 봇이다 — 재고/현금/수수료를 똑같이 정산한다.
     ...(await botFillStmts(env, pair, fills, oppositeSide, now)),
@@ -3571,11 +3517,11 @@ export async function recordVirtualFill(
 // 하고 나머지를 batch 로 보내서, 두 번째가 실패하면 증거금만 빠지거나(진입) 환급이 두 번 되거나(동시 청산) 했다(감사).
 // 포지션 합치기는 읽어 둔 값이 아니라 SQL 상대값으로(§ _shared positionAddStmts) — 동시 물타기가 서로를 덮어쓰지 않는다.
 //
-// ⚠⚠ **유저 체결 뒤 기준가는 그 체결의 가중평균가를 넘지 않는다**(2026-10-01, 예전엔 마지막 체결가). 큰 주문은 사다리를 먹어 올라가며
+// ⚠⚠ **유저 체결 뒤 기준가 = 그 체결의 가중평균가**(2026-10-01, 예전엔 마지막 체결가). 큰 주문은 사다리를 먹어 올라가며
 // 가격을 밀어 올리는데, 기준가를 그 꼭대기에 두면 다음 봇 호가가 꼭대기 근처에 깔려 **자기가 밀어 올린 가격에 바로
-// 되파는** 순환이 이익이 됐다(지정가 청산·SL/TP 로 꼭대기 근처 매수호가를 반복해서 먹는다). 꼭대기까지의 나머지는 꼬리(wick)로만
-// 남는다 — 실제 시장의 "일시 충격은 빠지고 영구 충격만 남는다"와 같은 모양. 체결 테이프·캔들 종가는 그대로 마지막 체결가다(실제로 찍힌
-// 가격). 평균가 안에서 얼마나 가는지는 수량과 그 계정의 보유량이 정한다(2027-01-01, § 유저 체결이 가격을 옮기는 폭).
+// 되파는** 순환이 이익이 됐다(지정가 청산·SL/TP 로 꼭대기 근처 매수호가를 반복해서 먹는다). 평균가는 그 주문이 실제로 낸
+// 단가라 즉시 되팔아도 본전 − 수수료이고, 꼭대기까지의 나머지는 꼬리(wick)로만 남는다 — 실제 시장의 "일시 충격은 빠지고
+// 영구 충격만 남는다"와 같은 모양. 체결 테이프·캔들 종가는 그대로 마지막 체결가다(실제로 찍힌 가격).
 
 // ── 시장가 = 스냅샷 매칭, **호가에 있는 물량만**(2026-10-02) ─────────────────────────────
 // matchMarketOxOrder·closePositionAgainstBook 은 봇 호가를 **스냅샷 1회**로 읽어 **메모리에서 walking** 하고 결과를 **단일
@@ -3586,14 +3532,17 @@ export async function recordVirtualFill(
 // 다음 틱(≈1초)에 봇이 사다리를 다시 깔면 이어서 주문하면 된다. ⚠ 합성 흡수를 되살리지 말 것.
 // 지정가(limitPrice != null) 청산도 같다 — 크로스되는 호가가 없으면 잔량은 대기한다.
 const MAKER_SNAPSHOT_LIMIT = 60; // 스냅샷으로 읽어오는 봇 호가 레벨 수(실제 사다리는 ~22 + 벽)
-// 유저 체결이 옮긴 폭 중 적정가(anchor)도 따라가는 몫. 2026-10-28 부터 가격엔 되돌림이 없어(§ 마팅게일 문단) anchor 는 군중 심리(과열
-// 판정)에만 쓰인다 — 이 값은 "큰 체결 뒤 군중이 새 가격을 얼마나 빨리 받아들이나"만 정하고, 시장충격은 기준가·공정가에 그대로 남는다.
+// ⚠ 유저 시장가 체결이 적정가(anchor)를 끌어당기는 비율 — "매수하면 오르고 유지된다"의 핵심.
+// 예전엔 유저 체결이 ref 만 밀고 anchor 는 그대로라, 다음 봇 틱의 평균회귀(적정가 대비 과열도로 되돌림)가
+// 그 움직임을 통째로 되돌려서 "긁었는데 오히려 급락"으로 보였다. 실제 시장에서 대량 주문은 정보/수요라
+// 적정가 자체를 옮긴다 — 유저 체결가 방향으로 anchor 를 절반쯤 당겨 시장충격이 "굳게" 한다(나머지 절반은
+// 평균회귀로 서서히 되돌아옴 = 현실적인 임팩트 감쇠). 봇↔봇 합성체결엔 적용 안 함.
+// ⚠ 기준선 tether 가 없으므로(2026-09-23) 유저가 옮긴 가격은 그 자리에서 새 출발점이 된다 — 끌려 돌아갈 곳이 없다.
+// ⚠ 2026-10-28 부터 가격엔 되돌림 자체가 없다(§ 마팅게일 문단) — anchor 는 군중 심리(과열 판정)에만 쓰이므로 이 값은 이제
+//   "큰 체결 뒤 군중이 새 가격을 얼마나 빨리 받아들이나"만 정한다. 시장충격은 기준가(와 공정가, § USER_IMPACT_SQL)에 그대로 남는다.
 const ANCHOR_TRADE_PULL = 0.5;
-
-// ── 시작 손실(2027-01-01) ─────────────────────────────────────────────────
-// 평균 체결가와 체결 뒤 기준가가 벌어지면 포지션은 그만큼 손실로 시작한다(실제 거래소의 open loss). 250배의 증거금은 0.4% 뿐이라 얇은
-// 호가를 쓸면 들어가자마자 강제청산될 수 있다 → 시장가 진입은 시작 손실이 (증거금의 절반 + 남는 돈) 을 넘지 않는 수량까지만 연다
-// (§ matchMarketOxOrder). 걸어 둔 지정가는 제 가격에 체결되고 가격도 안 옮기므로 해당 없다.
+/** 유저 체결 뒤의 화면 시세(mark) — 체결 평균가 = 새 기준가. 상폐가 예약된 코인은 유저 체결이 가격을 안 옮기므로(§ USER_IMPACT_SQL) 지금 기준가. */
+const markAfter = (st: BookRow & { ref_price: number }, avgPrice: number): number => (st.delist_at == null ? avgPrice : st.ref_price);
 
 /** 이 체결을 **덮친 쪽**(taker). 유저가 시장가/marketable 지정가로 들어가면 'user', 이미 걸려 있던
  * 유저 지정가를 봇 호가가 덮치면 'bot' — **체결내역 라벨(매수/매도 색)만** 이걸로 뒤집힌다(포지션·잔고·
@@ -3666,7 +3615,7 @@ export async function matchLimitPendingAgainstBook(env: Env, pendingId: string, 
     heldPositions(env, p.user_id, pair),
     // 잔고(추가 증거금 한도)와 요율은 같은 users 행 — 한 번에(요율은 이 주문 전체에 한 번만 확정, 청크마다 읽으면 도중에 등급이 바뀐다)
     env.DB.prepare('SELECT balance, total_volume FROM users WHERE id=?').bind(p.user_id).first<{ balance: number; total_volume: number }>(),
-    env.DB.prepare(`SELECT ${PRICE_COLS}, ${BOOK_COLS} FROM spot_bot_state WHERE id=?`).bind(pair).first<PriceRow & BookRow>(),
+    env.DB.prepare(`SELECT ${BOOK_COLS} FROM spot_bot_state WHERE id=?`).bind(pair).first<BookRow>(),
   ]);
   if (!bookRow || !isOpenCoin(bookRow)) return 0; // 상폐된 코인 — 정산이 이 주문을 지우고 증거금을 돌려준다(§ _trading settleDelisted)
   const limitFeeRate = vipOf(me?.total_volume ?? 0).rate;
@@ -3793,7 +3742,7 @@ export async function matchLimitPendingAgainstBook(env: Env, pendingId: string, 
   stmts.push(
     // 체결 테이프는 walking 한 가격대별로 여러 줄(상한 USER_PRINT_MAX), 캔들은 walking 구간의 OHLC.
     userTapeStmt(env, pair, prints, tapeSide, now),
-    userImpactStmt(env, pair, moveBy(bookRow, userImpact(bookRow.ref_price, fillAvg, isLong ? 1 : -1, filled, netOf(held), aggressor)), filled),
+    userImpactStmt(env, pair, roundOx(fillAvg), null, filled),
     ...candleUpsertStmts(env, pair, { open: openPx, high, low, close: roundOx(lastPx), volume: filled, ...sideVol(tapeSide, filled) }, now),
   );
   // 체결 이력(주문내역)엔 이번 호출의 체결을 가중평균가로 — 줄인 몫(close, 실현손익)과 연 몫(open)을 따로 1건씩.
@@ -3838,7 +3787,7 @@ export function marketOrderReadStmts(env: Env, uid: string, pair: string): D1Pre
     env.DB.prepare('SELECT * FROM positions WHERE user_id = ? AND symbol = ? ORDER BY opened_at').bind(uid, pair),
     env.DB.prepare('SELECT balance, total_volume FROM users WHERE id=?').bind(uid),
     // 기준가·적정가와 **봇 사다리를 같은 한 행에서** 함께 읽는다(예전엔 호가창을 따로 SELECT 했다).
-    env.DB.prepare(`SELECT ${PRICE_COLS}, ${BOOK_COLS} FROM spot_bot_state WHERE id=?`).bind(pair),
+    env.DB.prepare(`SELECT ref_price, anchor, ${BOOK_COLS} FROM spot_bot_state WHERE id=?`).bind(pair),
     env.DB.prepare(BOT_VOL_SQL).bind(...BOT_USER_IDS),
   ];
 }
@@ -3849,9 +3798,9 @@ export function closeReadStmts(env: Env, uid: string, by: { pair: string } | { p
   return [
     env.DB.prepare('SELECT total_volume FROM users WHERE id = ?').bind(uid),
     'pair' in by
-      ? env.DB.prepare(`SELECT ${PRICE_COLS}, ${BOOK_COLS} FROM spot_bot_state WHERE id=?`).bind(by.pair)
+      ? env.DB.prepare(`SELECT ref_price, anchor, ${BOOK_COLS} FROM spot_bot_state WHERE id=?`).bind(by.pair)
       : env.DB.prepare(
-          `SELECT ${PRICE_COLS}, ${BOOK_COLS} FROM spot_bot_state WHERE id = (SELECT symbol FROM positions WHERE id = ? AND user_id = ?)`,
+          `SELECT ref_price, anchor, ${BOOK_COLS} FROM spot_bot_state WHERE id = (SELECT symbol FROM positions WHERE id = ? AND user_id = ?)`,
         ).bind(by.positionId, uid),
     env.DB.prepare(BOT_VOL_SQL).bind(...BOT_USER_IDS),
   ];
@@ -3871,7 +3820,7 @@ export interface FillIO {
 
 /**
  * OX 시장가 주문 — 봇 호가창을 가격 제한 없이 walking 하며 **호가에 있는 만큼만** 체결(잔량은 버림 = IOC).
- * 증거금은 실제 체결가 기준으로 차감(잔고가 부족하거나 시작 손실이 크면 감당 가능한 만큼만). 체결 총량 반환.
+ * 증거금은 실제 체결가 기준으로 차감(잔고 부족하면 감당 가능한 만큼만). 체결 총량 반환.
  * `short` = 요청 수량을 다 못 채운 이유('liquidity' 호가 물량 부족 / 'margin' 증거금 한도) — 호출부가 유저에게 알린다.
  * `extra(filled)` = 같은 batch 에 함께 실을 문장(조건부 주문의 체결 기록·선점 — § _trading conditionalFillStmts).
  * 그 안의 가드가 걸리면 체결까지 통째로 되돌려진다.
@@ -3893,7 +3842,7 @@ export async function matchMarketOxOrder(
 ): Promise<{
   filled: number;
   avgPrice: number;
-  mark?: number; // 체결 뒤의 기준가(§ userImpact) — 화면 시세는 이걸 쓴다(평균 체결가가 아니다)
+  mark?: number; // 체결 뒤의 기준가(§ markAfter) — 화면 시세는 이걸 쓴다
   reason?: 'liquidity' | 'margin' | 'changed' | 'closed'; // closed = 상장 전·상폐된 코인
   short?: 'liquidity' | 'margin';
   reduced: number; // 반대 포지션에서 줄인 수량(원웨이)
@@ -3923,7 +3872,7 @@ export async function matchMarketOxOrder(
   const me = meRes.results[0] as { balance: number; total_volume: number } | undefined;
   const feeRate = vipOf(me?.total_volume ?? 0).rate;
   const bal0 = me?.balance ?? 0;
-  const st = stRes.results[0] as (PriceRow & BookRow) | undefined;
+  const st = stRes.results[0] as ({ ref_price: number; anchor: number } & BookRow) | undefined;
   const botVol = botVolMap(botRes.results);
   if (!st || !isOpenCoin(st)) return none('closed'); // 이 행이 진실이다(§ _coins.ts). 커밋 순간은 positionAddStmts 의 가드가 본다
   const est = st.ref_price;
@@ -3956,99 +3905,27 @@ export async function matchMarketOxOrder(
   //  ⚠ budget 은 가용의 딱 100% 가 아니라 아주 살짝 아래로 둔다 — 감당분에 정확히 맞추면 아래 차감의
   //     원자 가드(balance - 총비용 >= -floorPnL)가 부동소수 오차로 실패해 체결이 통째로 0 이 된다. ──
   // 줄이는 몫(rX)과 여는 몫(oX)을 따로 센다. 줄이는 몫은 감당 제약이 없고(환급), 여는 몫은 가용(budget) 안에서만.
-  // ⚠ 사다리는 아직 안 깎는다 — 시작 손실 때문에 여는 수량을 줄여 다시 셀 수 있다. 확정된 hits 만 아래에서 먹는다.
-  const dir = isLong ? 1 : -1;
   const dirOpp = opp?.side === 'long' ? 1 : -1;
-  const walk = (openCap: number) => {
-    let reduceLeft = reduceCap;
-    let rFilled = 0;
-    let rCost = 0;
-    let rPnl = 0;
-    let rFee = 0;
-    // 여는 몫의 가용 — 반대 포지션이 없으면 지금 가용, 있으면 그걸 다 닫은 순간 다시 잰다(아래).
-    let budget = opp ? 0 : (bal0 + floorPnL) * (1 - 1e-6);
-    let budgetReady = !opp;
-    let oFilled = 0;
-    let oCost = 0;
-    let oFee = 0;
-    let spent = 0;
-    let marginCut = false; // 가용이 사다리보다 먼저 끝났나(못 채운 이유 구분용)
-    const hits: { f: MemFill; size: number }[] = [];
-    for (const f of planned) {
-      let left = f.size;
-      if (reduceLeft > EPS) {
-        const t = Math.min(left, reduceLeft);
-        rFilled += t;
-        rCost += f.price * t;
-        rPnl += (f.price - opp!.entry_price) * t * dirOpp;
-        rFee += f.price * t * feeRate;
-        hits.push({ f, size: t });
-        reduceLeft -= t;
-        left -= t;
-        if (left <= EPS) continue;
-      }
-      if (!budgetReady) {
-        // 반대 포지션을 다 닫았다(reduceLeft 소진 + 이 단계에 물량이 남음) — 여는 몫의 가용 = 지금 가용 + 돌려받는 증거금 +
-        // (실현손익 − 그 몫이 가용에 이미 들어 있던 미실현) − 청산 수수료.
-        if (rFilled < opp!.size - sizeEps(opp!.size)) break; // (size < opp.size 면 여기 오지 않는다 — 방어)
-        const cutUpnl = (est - opp!.entry_price) * opp!.size * dirOpp;
-        // ⚠ 여유는 **각 항의 크기**에 비례해 뺀다 — 실현손익과 미실현이 둘 다 크고 서로 상쇄되면(1e20 수량 등) 합에 비례한 여유로는
-        // 부동소수 오차를 못 덮어 아래 크로스 가드가 매번 실패한다(같은 주문을 다시 내도 계속 "겹쳤습니다").
-        const terms = [bal0, floorPnL, opp!.margin, rPnl, cutUpnl, rFee];
-        budget = terms[0] + terms[1] + terms[2] + terms[3] - terms[4] - terms[5] - 1e-6 * terms.reduce((a, v) => a + Math.abs(v), 0);
-        budgetReady = true;
-      }
-      const perUnit = f.price / effLev + f.price * feeRate;
-      let sz = left;
-      if (sz > openCap - oFilled) {
-        marginCut = true;
-        sz = openCap - oFilled;
-      }
-      if (spent + sz * perUnit > budget) {
-        marginCut = true;
-        const afford = (budget - spent) / perUnit;
-        if (afford <= EPS) break;
-        sz = Math.min(sz, afford);
-      }
-      if (sz <= EPS) break;
-      spent += sz * perUnit;
-      oFilled += sz;
-      oCost += f.price * sz;
-      oFee += f.price * sz * feeRate;
-      hits.push({ f, size: sz });
-      if (sz < left - EPS) break; // 가용 소진 — 여기서 멈춤
-    }
-    return { rFilled, rCost, rFee, oFilled, oCost, oFee, budget, marginCut, hits };
-  };
-  // 체결 뒤의 가격(§ userImpact) — 상폐가 예약된 코인은 그대로다.
-  const moveOf = (w: ReturnType<typeof walk>): PriceMove => {
-    const q = w.rFilled + w.oFilled;
-    return moveBy(st, st.delist_at == null && q > EPS ? userImpact(est, (w.rCost + w.oCost) / q, dir, q, netOf(held)) : 0);
-  };
-  // 시작 손실(§ 위) — 걸리면 여는 수량 상한을 이분 탐색한다(사다리 위의 순수 계산).
-  const tooDeep = (x: ReturnType<typeof walk>) =>
-    x.oFilled > EPS && x.oCost / effLev / 2 + x.oFee + Math.max(0, dir * (x.oCost - moveOf(x).ref * x.oFilled)) > x.budget;
-  let w = walk(Infinity);
-  if (tooDeep(w)) {
-    let lo = 0;
-    let hi = w.oFilled;
-    for (let i = 0; i < 40; i++) {
-      const mid = (lo + hi) / 2;
-      if (tooDeep(walk(mid))) hi = mid;
-      else lo = mid;
-    }
-    w = walk(lo);
-  }
-  const { rFilled, rCost, rFee, oFilled, oCost, oFee, marginCut } = w;
-  const filled = rFilled + oFilled;
-  if (filled <= EPS) return none(marginCut ? 'margin' : 'liquidity');
+  let reduceLeft = reduceCap;
+  let rFilled = 0;
+  let rCost = 0;
+  let rPnl = 0;
+  let rFee = 0;
+  // 여는 몫의 가용 — 반대 포지션이 없으면 지금 가용, 있으면 그걸 다 닫은 순간 다시 잰다(아래).
+  let budget = opp ? 0 : (bal0 + floorPnL) * (1 - 1e-6);
+  let budgetReady = !opp;
+  let oFilled = 0;
+  let oCost = 0;
+  let oFee = 0;
+  let spent = 0;
   let openPx = 0;
   let high = 0;
   let low = Infinity;
   let lastPx = est;
   const makerFills = new Map<string, BotFill>();
   const settled: { price: number; size: number }[] = []; // 체결 테이프에 찍을 실제 체결들(가격대별)
-  for (const { f, size: sz } of w.hits) {
+  let marginCut = false; // 가용이 사다리보다 먼저 끝났나(못 채운 이유 구분용)
+  const take = (f: MemFill, sz: number) => {
     if (openPx === 0) openPx = f.price;
     high = Math.max(high, f.price);
     low = Math.min(low, f.price);
@@ -4056,7 +3933,49 @@ export async function matchMarketOxOrder(
     addBotFill(makerFills, f.makerUserId, f.price * sz, sz);
     settled.push({ price: f.price, size: sz });
     f.level.size -= sz; // 실제 사다리 물량 소비(참조라 그대로 book 에 반영된다)
+  };
+  for (const f of planned) {
+    let left = f.size;
+    if (reduceLeft > EPS) {
+      const t = Math.min(left, reduceLeft);
+      rFilled += t;
+      rCost += f.price * t;
+      rPnl += (f.price - opp!.entry_price) * t * dirOpp;
+      rFee += f.price * t * feeRate;
+      take(f, t);
+      reduceLeft -= t;
+      left -= t;
+      if (left <= EPS) continue;
+    }
+    if (!budgetReady) {
+      // 반대 포지션을 다 닫았다(reduceLeft 소진 + 이 단계에 물량이 남음) — 여는 몫의 가용 = 지금 가용 + 돌려받는 증거금 +
+      // (실현손익 − 그 몫이 가용에 이미 들어 있던 미실현) − 청산 수수료.
+      if (rFilled < opp!.size - sizeEps(opp!.size)) break; // (size < opp.size 면 여기 오지 않는다 — 방어)
+      const cutUpnl = (est - opp!.entry_price) * opp!.size * dirOpp;
+      // ⚠ 여유는 **각 항의 크기**에 비례해 뺀다 — 실현손익과 미실현이 둘 다 크고 서로 상쇄되면(1e20 수량 등) 합에 비례한 여유로는
+      // 부동소수 오차를 못 덮어 아래 크로스 가드가 매번 실패한다(같은 주문을 다시 내도 계속 "겹쳤습니다").
+      const terms = [bal0, floorPnL, opp!.margin, rPnl, cutUpnl, rFee];
+      budget = terms[0] + terms[1] + terms[2] + terms[3] - terms[4] - terms[5] - 1e-6 * terms.reduce((a, v) => a + Math.abs(v), 0);
+      budgetReady = true;
+    }
+    const perUnit = f.price / effLev + f.price * feeRate;
+    let sz = left;
+    if (spent + sz * perUnit > budget) {
+      marginCut = true;
+      const afford = (budget - spent) / perUnit;
+      if (afford <= EPS) break;
+      sz = Math.min(sz, afford);
+    }
+    if (sz <= EPS) break;
+    spent += sz * perUnit;
+    oFilled += sz;
+    oCost += f.price * sz;
+    oFee += f.price * sz * feeRate;
+    take(f, sz);
+    if (sz < left - EPS) break; // 가용 소진 — 여기서 멈춤
   }
+  const filled = rFilled + oFilled;
+  if (filled <= EPS) return none(marginCut ? 'margin' : 'liquidity');
   // 요청을 다 못 채웠으면 그 이유 — 사다리가 먼저 끝났으면 호가 물량, 아니면 증거금 한도(감당 클램프 포함).
   const short: 'liquidity' | 'margin' | undefined =
     filled >= size - sizeEps(size) ? undefined : !marginCut && remaining > EPS ? 'liquidity' : 'margin';
@@ -4066,7 +3985,9 @@ export async function matchMarketOxOrder(
   const net = opp && rFilled > EPS ? netCutOf(opp, rFilled, rCost) : null;
   const opens = oFilled > EPS;
   const openMargin = oCost / effLev; // Σ(price*size)/effLev
-  const move = moveOf(w);
+  const newRef = roundOx(avgPrice); // ⚠ 기준가 = 가중평균가(§ 위 "유저 체결 뒤 기준가")
+  const anchor0 = st.anchor > 0 ? st.anchor : est;
+  const newAnchor = roundOx(anchor0 + (newRef - anchor0) * ANCHOR_TRADE_PULL); // 유저 임팩트가 적정가를 끌어당김
   const now = Date.now();
 
   // ── 4) 한 batch 로 적용 — [반대 포지션 선점 + 가드] → [잔고(여는 몫이 있으면 크로스 가드 + 가드)] 가 맨 앞이다. 읽은 뒤 잔고·
@@ -4095,7 +4016,7 @@ export async function matchMarketOxOrder(
   // 시장가가 "한 줄에 몇 백만 개"로 찍혔다. 봇 상대라 counterparty 는 표시용. 줄이는 몫·여는 몫 모두 같은 방향의 테이커다.
   const prints = splitPrints(settled);
   stmts.push(userTapeStmt(env, pair, prints, isLong ? 'buy' : 'sell', now));
-  stmts.push(userImpactStmt(env, pair, move, filled));
+  stmts.push(userImpactStmt(env, pair, newRef, newAnchor, filled));
   stmts.push(...candleUpsertStmts(env, pair, { open: openPx, high, low, close: roundOx(lastPx), volume: filled, ...sideVol(isLong ? 'buy' : 'sell', filled) }, now));
   if (net) {
     stmts.push(
@@ -4119,7 +4040,7 @@ export async function matchMarketOxOrder(
   return {
     filled,
     avgPrice,
-    mark: move.ref,
+    mark: markAfter(st, avgPrice),
     short,
     reduced: net?.cut.size ?? 0,
     opened: oFilled,
@@ -4163,7 +4084,7 @@ async function closePositionAgainstBook(
   //        사다리는 스냅샷으로 메모리에서 walking 한다(청크마다 왕복하지 않는다). 호출자가 미리 읽었으면 그걸 쓴다(§ FillIO.pre). ──
   const [meRes, stRes, botRes] = io.pre && io.pre.length === 3 ? io.pre : await env.DB.batch(closeReadStmts(env, uid, { pair }));
   const closeFeeRate = vipOf((meRes.results[0] as { total_volume?: number } | undefined)?.total_volume ?? 0).rate;
-  const st = stRes.results[0] as (PriceRow & BookRow) | undefined;
+  const st = stRes.results[0] as ({ ref_price: number; anchor: number } & BookRow) | undefined;
   const botVol = botVolMap(botRes.results);
   if (!st || !isOpenCoin(st)) return { filled: 0, avgPrice: 0 }; // 상폐된 코인 — 포지션은 정산가로 정산된다(§ _trading settleDelisted)
   const est = st.ref_price;
@@ -4214,8 +4135,9 @@ async function closePositionAgainstBook(
   // (비율 계산의 반올림 손실이 잔고에 남지 않게).
   const fullyClosed = filled >= pos.size - sizeEps(pos.size);
   const marginReleased = fullyClosed ? pos.margin : marginPerUnit * filled;
-  // 체결 뒤의 가격(§ userImpact) — 상폐가 예약된 코인은 그대로다. 롱 청산은 매도(−)다.
-  const move = moveBy(st, st.delist_at == null ? userImpact(est, avgPrice, -dir, filled, dir * pos.size, aggressor) : 0);
+  const newRef = roundOx(avgPrice); // ⚠ 기준가 = 가중평균가(§ 위 "유저 체결 뒤 기준가")
+  const anchor0 = st.anchor > 0 ? st.anchor : est;
+  const newAnchor = roundOx(anchor0 + (newRef - anchor0) * ANCHOR_TRADE_PULL); // 유저 청산 임팩트도 적정가를 끌어당김
   const now = Date.now();
 
   // ── 3) 선점(포지션, 지정가 청산이면 대기 주문도) + 가드 → 환급 + 소비 호가 + 테이프 + 기준가/적정가 + 캔들 + 주문기록 +
@@ -4241,7 +4163,7 @@ async function closePositionAgainstBook(
   // 청산도 walking 한 가격대별로 여러 줄(§ userTapeStmt) — 진입과 같은 규칙.
   const prints = splitPrints(planned.map((f) => ({ price: f.price, size: f.size })));
   stmts.push(userTapeStmt(env, pair, prints, tapeSide, now));
-  stmts.push(userImpactStmt(env, pair, move, filled));
+  stmts.push(userImpactStmt(env, pair, newRef, newAnchor, filled));
   stmts.push(...candleUpsertStmts(env, pair, { open: openPx, high, low, close: roundOx(lastPx), volume: filled, ...sideVol(tapeSide, filled) }, now));
   stmts.push(
     env.DB.prepare('INSERT INTO orders (id,user_id,symbol,side,price,size,leverage,kind,pnl,created_at) VALUES (?,?,?,?,?,?,?,?,?,?)').bind(
@@ -4264,7 +4186,7 @@ async function closePositionAgainstBook(
   if (io.tail) stmts.push(...io.tail);
   const res = await guardedBatchResults(env, stmts);
   if (!res) return { filled: 0, avgPrice: 0, changed: true };
-  return { filled, avgPrice, mark: move.ref, tail: io.tail ? res.slice(tailAt) : null };
+  return { filled, avgPrice, mark: markAfter(st, avgPrice), tail: io.tail ? res.slice(tailAt) : null };
 }
 
 /** OX 시장가 청산 — 봇 호가창을 walking 하며 있는 물량만큼만 청산(매물 없으면 부분). order.ts close 액션과
